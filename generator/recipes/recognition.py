@@ -38,6 +38,7 @@ copies), val words reappear in train once words repeat, and there is no resume.
 
 import argparse
 import json
+import math
 import os
 import random
 import shutil
@@ -49,10 +50,18 @@ from pathlib import Path
 
 from ..components.config import GenerationConfig
 from ..components.generator import TextImageGenerator
-from ..components.vocab_coverage import augment_words_for_coverage, is_large_script_char
+from ..components.vocab_coverage import augment_words_for_coverage, cluster_problem, is_large_script_char
 from ..dataset_generator import SyntheticDatasetGenerator
 from .corpus import SYNTHETIC_LANGUAGES, THAI_MOJIBAKE, Corpus
-from .fonts import ManifestFontSelector, assign_fonts, collect_fonts, require_harfbuzz, scan_fonts, write_font_dir
+from .fonts import (
+    ManifestFontSelector,
+    ReferenceShaper,
+    assign_fonts,
+    collect_fonts,
+    require_harfbuzz,
+    scan_fonts,
+    write_font_dir,
+)
 from .languages import LANGUAGES, allowed_scripts, lang_chars, primary_script, resolve_languages, script_of
 from .render import Progress, Worker, atomic_write_json, make_pool, render_part
 from .text import (
@@ -67,6 +76,7 @@ from .text import (
     numeric_tokens,
     random_case,
     symbol_token,
+    zipf_sample,
 )
 
 __all__ = ["prepare", "render", "verify", "topup", "main"]
@@ -82,6 +92,24 @@ CHUNK = 256  # crops per worker round-trip
 SEED = 1234
 WORDS_PER_LANG = 150_000
 MIN_LEN, MAX_LEN = 1, 24
+# Every sample fits every docTR recognition model (input 32 x 128, the crop fitted with its aspect ratio):
+DOCTR_INPUT = (32, 128)
+DOCTR_MAX_CHARS = 30  # SAR's max_length (PARSeq / ViTSTR 32, MASTER 50)
+CTC_FRAMES = 32  # CRNN / ViPTR: one output frame per 4 px of the 128 px wide input
+# CTC aligns one character per frame (+ a blank between two identical ones) and a frame reads only what it shows:
+# a crop is kept if its label needs at most this share of the frames its text covers - the densest crops of the
+# real test set (reco_real_ml, 17 scripts) reach 0.75, the synthetic ones went up to 1.5 (long words in narrow faces)
+MAX_FRAME_DENSITY = 0.75
+# Detector-like crop boxes per side (left, top, right, bottom), see `_config`
+# (calibrated on the share of crops whose ink touches each edge: real 10/11/19/17 %, these 8/11/18/19 %)
+MARGIN_SCALE = (0.7, 1.2, 0.25, 0.4)
+CUT_PROB = (0.08, 0.04, 0.45, 0.2)  # the box right on the ink
+CUT_RANGE = (0.0, 0.0, 0.0, 0.0)  # on the ink, never into it
+# ... and a tail of loose boxes (user crops, other detectors): models trained on the tight boxes alone lost 4-8 points
+# exact with 0.1-0.2 x height extra margin per side (0.2 of loose boxes won back only ~2 of them)
+LOOSE_PROB = 0.3
+LOOSE_RANGE = (0.1, 0.5)
+RENDER_ATTEMPTS = 3  # a crop too dense for its label is rendered again (another face, size and margins)
 MIN_CHAR_COUNT_TRAIN = 1000
 MIN_CHAR_COUNT_VAL = 10
 # CJK ideographs and Hangul syllables: thousands per script, most of them rare in
@@ -91,16 +119,26 @@ JPEG_QUALITY = 92
 
 # Share of the dataset per script family; inside a family weight ~ pool_size ** T
 # (T=1 proportional, T=0 equal). Without this the 52 Latin vocabs would swamp the
-# 9 Indic ones. Families absent from a build are simply renormalised away.
+# 9 Indic ones (8 scripts: each needs its own share). Families absent from a build are simply renormalised away.
 GROUP_SHARE = {
     "latin": 0.34, "cyrillic": 0.12, "greek": 0.04, "hebrew": 0.04, "arabic": 0.12,
-    "devanagari": 0.07, "indic": 0.13, "sea": 0.07, "hy_ka_am": 0.07, "cjk": 0.15,
+    "devanagari": 0.07, "indic": 0.18, "sea": 0.07, "hy_ka_am": 0.07, "cjk": 0.15, "minor": 0.04,
 }  # fmt: skip
 TEMPERATURE = 0.7
+# Least share of the word samples per script (a language's primary script), after the family shares: a script of a
+# few small word lists (Kannada, Odia, Gurmukhi ... inside the Indic family) otherwise gets ~0.3% of the dataset.
+# Scripts of syllable pseudo-words only (SYNTHETIC_LANGUAGES) are not lifted.
+MIN_SCRIPT_SHARE = 0.015
+# ... and for the scripts of the "minor" family (Tibetan, Thaana, Syriac, N'Ko, Cherokee, Canadian syllabics, Ol Chiki,
+# Meetei Mayek, Tifinagh): one language each, a small share keeps the others' data
+MIN_MINOR_SCRIPT_SHARE = 0.004
 # Fewer samples for languages whose words are synthetic or derived, more for English.
 LANG_MULT = {"en": 2.5, "grc": 0.4, "sah": 0.5, "cnr": 0.5, "uz-Cyrl": 0.7,
-             "qu": 0.4, "mi": 0.4, "jv": 0.4, "su": 0.4}  # fmt: skip
+             "qu": 0.4, "mi": 0.4, "jv": 0.4, "su": 0.4, "zh-Latn": 0.3}  # fmt: skip
 VAL_WORD_FRACTION = 0.03  # unique words held out per language: val shares no word with train
+# The most frequent words of every language are never held out: a held-out word is absent from train, and 'the',
+# 'und', 'и' or Kannada 'ಮತ್ತು' are on every page.
+VAL_PROTECTED_RANKS = 2000
 MIN_VAL_WORDS = 150
 NUMERIC_RATIO = 0.12  # prices, dates, codes ... (share of all samples)
 # Share of each language's samples drawn from its short words (<= 3 characters).
@@ -112,6 +150,11 @@ SHORT_MAX_LEN = 3
 # Short words are taken from the head of the frequency list and drawn Zipf-weighted:
 # the short *tail* of a list is mostly junk ('s01', 'qin'), its head is 'of', 'to', 'a'.
 SHORT_TOP_RANKS = 5000
+# Share of each language's word samples drawn by corpus frequency (``zipf_sample`` over the frequency list, the rest
+# evenly over the unique words with ``cycle_sample``). Even sampling alone keeps the long tail, but shows the words
+# that make up most of a real page ('the', 'and', Kannada 'ಮತ್ತು' and the '-ನ್ನು' ending) as rarely as any other: a
+# model trained on it dropped their consonant clusters on real crops. Languages without a word list are not ranked.
+FREQ_SHARE = 0.4
 # Machine-readable zones (passports, ID cards): 30 characters of A-Z, 0-9 and '<',
 # read verbatim. Real word lists contain none of them.
 MRZ_SHARE = 0.005
@@ -119,7 +162,11 @@ HANDWRITING_SHARE = 0.05
 # Of the handwritten crops: the share signed (a signature face) and the share drawn with the
 # variation of a hand (wavy baseline, wandering letters, uneven pressure: ``hand_warp``).
 SIGNATURE_SHARE, HAND_WARP_PROB = 0.2, 0.8
-NATIVE_DIGIT_PROB = 0.4
+# Numbers in a script's own digits. Most documents of these languages use 0-9 (Hindi, Tamil, Thai ...), and a model
+# trained with too many native digits reads '2' as Devanagari '२' on a crop of digits alone.
+NATIVE_DIGIT_PROB = 0.25
+# Share of a language's numeric tokens written in each of its own digit systems on top of that (a guaranteed block).
+NATIVE_BLOCK_SHARE = 0.1
 # Case variants, drawn independently per word and added next to it: forms, receipts and
 # headings are set in capitals far more than running text, so a pool of mostly lower-case
 # corpus words gets ~15% ALL CAPS and ~25% Capitalised words (FUNSD: 28% / 31%, CORD:
@@ -134,10 +181,7 @@ PUNCT_ALONE_SHARE = 0.02
 _PUNCT_ALONE = set(":-/&%#*+=.,;!?•") | set("।。、،؟؛։።")
 PUNCT_PROB = 0.12  # word crops from real pages carry attached punctuation
 # Word-length tokens for scripts written without spaces: what a detector hands the recogniser.
-JOIN_MAX = {"th": 3, "lo": 3, "km": 3, "my": 3, "ja": 3, "zh": 3}
-
-# Mongolian *script* digits: Cyrillic Mongolian writes 0-9 and no Cyrillic face has them.
-DROP_CHARS = "᠐᠑᠒᠓᠔᠕᠖᠗᠘᠙"
+JOIN_MAX = {"th": 3, "lo": 3, "km": 3, "my": 3, "ja": 3, "zh": 3, "bo": 3}
 
 
 # =============================================================================
@@ -162,6 +206,8 @@ def clean_words(
             stats["outside_vocab"] += 1  # e.g. Russian words in the Ukrainian list
         elif lang == "th" and THAI_MOJIBAKE.search(w):
             stats["mojibake"] += 1
+        elif cluster_problem(w):
+            stats["broken_cluster"] += 1  # typos of the sources: 'जुुलाई', 'ใช่่', a word opening with a mark
         elif is_ambiguous(w, script):
             stats["ambiguous_homoglyph"] += 1  # 'се' is pixel-identical to Latin 'ce'
         else:
@@ -190,7 +236,26 @@ def group_weights(pool_sizes: dict[str, int]) -> dict[str, float]:
         for m in members:
             weights[m] = GROUP_SHARE[group] * raw[m] / total
     s = sum(weights.values())
-    return {k: v / s for k, v in weights.items()}
+    weights = {k: v / s for k, v in weights.items()}
+    scripts: dict[str, list[str]] = defaultdict(list)
+    for lang in weights:
+        scripts[primary_script(lang)].append(lang)
+    lifted = {sc: m for sc, m in scripts.items() if not set(m) <= SYNTHETIC_LANGUAGES}
+    floor = {
+        sc: MIN_MINOR_SCRIPT_SHARE if all(LANGUAGES[x][1] == "minor" for x in m) else MIN_SCRIPT_SHARE
+        for sc, m in lifted.items()
+    }
+    for _ in range(10):  # lifting renormalises the others: repeat until every script is at its floor
+        low = {sc: m for sc, m in lifted.items() if sum(weights[x] for x in m) < floor[sc] * 0.999}
+        if not low:
+            break
+        for sc, members in low.items():
+            f = floor[sc] / sum(weights[x] for x in members)
+            for x in members:
+                weights[x] *= f
+        s = sum(weights.values())
+        weights = {k: v / s for k, v in weights.items()}
+    return weights
 
 
 def quotas(weights: dict[str, float], budget: int) -> dict[str, int]:
@@ -211,12 +276,12 @@ def _vocab_and_charsets(
         key = LANGUAGES[lang][0]
         usable = set()
         for c in lang_chars(lang):
-            if c.isspace() or c in DROP_CHARS:
+            if c.isspace():
                 continue
             if selector.candidates(c, lang):  # some face inks it (and can shape its script)
                 usable.add(c)
         charsets[lang] = usable | set(extra_chars)
-        missing = "".join(c for c in lang_chars(lang) if not c.isspace() and c not in DROP_CHARS and c not in usable)
+        missing = "".join(c for c in lang_chars(lang) if not c.isspace() and c not in usable)
         if missing:
             dropped[key] = missing
     order = "".join(lang_chars(lang) for lang in langs) + extra_chars
@@ -261,7 +326,7 @@ def prepare(args) -> None:
     pools: dict[str, list[str]] = {}
     clean_stats: dict[str, dict] = {}
     for lang in langs:
-        own = set(lang_chars(lang)) - set(DROP_CHARS)
+        own = set(lang_chars(lang))
         words, st = clean_words(lang, corpus.raw_words(lang, rng), own, args.words_per_lang, rng)
         if words:
             pools[lang], clean_stats[lang] = words, dict(st)
@@ -281,6 +346,12 @@ def prepare(args) -> None:
 
     print("Variants and train/val word split ...")
     train_words, val_words = {}, {}
+    ranked: dict[str, list[str]] = {}  # the renderable words of each language, most frequent first
+    # Frequent words of any language are never held out: a held-out word leaves the train split of every language
+    # (German 'der' is a rarer Danish word, 'die' an Afrikaans one).
+    protected = {
+        w.casefold() for lang in langs for w in pools[lang][:VAL_PROTECTED_RANKS] if lang not in SYNTHETIC_LANGUAGES
+    }
     for lang in langs:
         cs = charsets[lang]
         words = [w for w in pools[lang] if set(w) <= cs and selector.candidates(w, lang)]
@@ -290,6 +361,7 @@ def prepare(args) -> None:
             before = len(words)
             words = [w for w in words if selector.renders(w, lang, rng)]
             clean_stats[lang]["broken_cluster"] = before - len(words)
+        ranked[lang] = [] if lang in SYNTHETIC_LANGUAGES else list(words)
         title_p = TITLE_PROB_OVERRIDE.get(lang, TITLE_PROB)
         extra = [v for w in words if (v := random_case(w, lang, cs, rng, UPPER_PROB, 0.0)) != w]
         extra += [v for w in words if (v := random_case(w, lang, cs, rng, 0.0, title_p)) != w]
@@ -298,7 +370,10 @@ def prepare(args) -> None:
         words = list(dict.fromkeys(words + extra))
         rng.shuffle(words)
         n_val = min(max(MIN_VAL_WORDS, int(len(words) * VAL_WORD_FRACTION)), len(words) // 5)
-        val_words[lang], train_words[lang] = words[:n_val], words[n_val:]
+        candidates = [w for w in words if w.casefold() not in protected]
+        val_words[lang] = candidates[:n_val]
+        val_set = set(val_words[lang])
+        train_words[lang] = [w for w in words if w not in val_set]
     # A held-out word must not come back through another language ("no" is en/es/it/...)
     # or through casing ("Mann" vs "mann").
     held_out = {w.casefold() for ws in val_words.values() for w in ws}
@@ -311,6 +386,12 @@ def prepare(args) -> None:
         val_set = {w.casefold() for w in val_words[lang]}
         short_words["val"][lang] = [w for w in head if w.casefold() in val_set]
         short_words["train"][lang] = [w for w in head if w.casefold() not in held_out]
+    # Frequency-ranked words per split, for the frequency-weighted samples.
+    freq_words: dict[str, dict[str, list[str]]] = {"train": {}, "val": {}}
+    for lang in langs:
+        val_set = {w.casefold() for w in val_words[lang]}
+        freq_words["val"][lang] = [w for w in ranked[lang] if w.casefold() in val_set]
+        freq_words["train"][lang] = [w for w in ranked[lang] if w.casefold() not in held_out]
 
     weights = group_weights({k: len(v) for k, v in train_words.items() if v})
     n_num_train, n_num_val = round(args.num_train * NUMERIC_RATIO), round(args.num_val * NUMERIC_RATIO)
@@ -339,6 +420,18 @@ def prepare(args) -> None:
             out.append(t if set(t) <= cs else t.rstrip(".)x"))
         return [t for t in out if t and set(t) <= cs]
 
+    def frequent_tokens(lang: str, ranked_words: list[str], n: int) -> list[str]:
+        """``n`` words drawn by corpus frequency, with the case and punctuation variants of the even samples."""
+        cs = charsets[lang]
+        title_p = TITLE_PROB_OVERRIDE.get(lang, TITLE_PROB)
+        # the even samples draw from words + one upper and one title variant per word with these probabilities
+        norm = 1 + UPPER_PROB + title_p
+        out = []
+        for w in zipf_sample(ranked_words, n, rng):
+            w = random_case(w, lang, cs, rng, UPPER_PROB / norm, title_p / norm)
+            out.append(attach_punct(w, lang, cs, rng) if rng.random() < PUNCT_PROB else w)
+        return out
+
     def build(
         words_by_lang: dict[str, list[str]], q: dict[str, int], n_num: int, floor: int, split: str
     ) -> list[tuple[str, str]]:
@@ -352,15 +445,20 @@ def prepare(args) -> None:
             n_alone = round(n * PUNCT_ALONE_SHARE) if alone else 0
             out += [(lang, t) for t in short_tokens(lang, short_words[split].get(lang, []), n_short)]
             out += [(lang, rng.choice(alone)) for _ in range(n_alone)]
-            out += [(lang, w) for w in cycle_sample(ws, n - n_short - n_alone, rng)]
+            n_words = n - n_short - n_alone
+            ranked_words = freq_words[split].get(lang, [])
+            n_freq = round(n_words * FREQ_SHARE) if ranked_words else 0
+            out += [(lang, w) for w in frequent_tokens(lang, ranked_words, n_freq)]
+            out += [(lang, w) for w in cycle_sample(ws, n_words - n_freq, rng)]
         num_w = {lang: weights[lang] for lang in words_by_lang}
         for lang, n in quotas(num_w, n_num).items():
             out += [(lang, t) for t in numeric_tokens(lang, n, charsets[lang], rng, NATIVE_DIGIT_PROB)]
             # A guaranteed block, so a script's own digits never depend on the coverage
             # helper (which pads digits with ASCII ones). ~3 tokens per required
             # occurrence: a number is ~3 digits long and the ten digits share the slots.
+            n_block = max(round(n * NATIVE_BLOCK_SHARE), 3 * floor)
             for native in native_digit_systems(lang, charsets[lang]):
-                out += [(lang, t) for t in native_number_tokens(native, max(n // 4, 3 * floor), rng)]
+                out += [(lang, t) for t in native_number_tokens(native, n_block, rng)]
         return out
 
     def accept(token: str) -> bool:
@@ -409,7 +507,8 @@ def prepare(args) -> None:
     print("Sampling pools and completing vocab coverage ...")
     train = build(train_words, q_train, n_num_train, args.min_char_count, "train")
     train += symbols_in_context(train, train_words, args.min_char_count)
-    train, n_tr = complete(train, args.min_char_count, SEED)
+    train, n_tr = complete([r for r in train if fits_doctr(r[1])], args.min_char_count, SEED)
+    train = [r for r in train if fits_doctr(r[1])]
     train_texts = {t for _, t in train}
     val = [
         (lang, t)
@@ -417,7 +516,8 @@ def prepare(args) -> None:
         if t not in train_texts
     ]
     val += symbols_in_context(val, val_words, args.min_char_count_val)
-    val, n_va = complete(val, args.min_char_count_val, SEED + 1)
+    val, n_va = complete([r for r in val if fits_doctr(r[1])], args.min_char_count_val, SEED + 1)
+    val = [r for r in val if fits_doctr(r[1])]
     rng.shuffle(train)
     rng.shuffle(val)
 
@@ -450,10 +550,11 @@ def prepare(args) -> None:
         },
     }
     (meta / "vocab.txt").write_text(vocab, encoding="utf-8")
-    dropped_info = {"mongolian_script_digits": DROP_CHARS, "no_font_draws_them": dropped}
+    dropped_info = {"no_font_draws_them": dropped}
     atomic_write_json(meta / "vocab_dropped.json", dropped_info, indent=1)
-    _write_tsv(meta / "train_labels.tsv", train)
-    _write_tsv(meta / "val_labels.tsv", val)
+    shaper = ReferenceShaper(meta / "fonts")
+    _write_tsv(meta / "train_labels.tsv", train, shaper)
+    _write_tsv(meta / "val_labels.tsv", val, shaper)
     atomic_write_json(meta / "stats.json", stats, indent=1)
     print(
         f"coverage top-up: {n_tr:,} train labels ({n_tr / max(1, len(train)):.0%}) - mostly real words repeated for "
@@ -466,7 +567,11 @@ def prepare(args) -> None:
 
 
 def mrz_tokens(n: int, rng: random.Random) -> list[str]:
-    """Lines of machine-readable zones (ICAO 9303 TD1 / TD3 style), at most 30 characters."""
+    """Fields of machine-readable zones (ICAO 9303 TD1 / TD3 style) with a short run of fillers.
+
+    A whole MRZ line (30-44 characters, up to 20 fillers in a row) is longer than any docTR model reads: the fields
+    teach the OCR-B face and the '<' fillers.
+    """
     up = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
     digits = "0123456789"
     out = []
@@ -483,15 +588,21 @@ def mrz_tokens(n: int, rng: random.Random) -> list[str]:
             line += "<".join(
                 "".join(rng.choice(up) for _ in range(rng.randint(3, 8))) for _ in range(rng.randint(1, 2))
             )
-        out.append((line + "<" * 30)[:30])
+        out.append(line + "<" * rng.randint(0, 6))
     return out
 
 
-def _write_tsv(path: Path, rows: list[tuple[str, str]]) -> None:
+def _write_tsv(path: Path, rows: list[tuple[str, str]], shaper: ReferenceShaper | None = None) -> None:
+    """One ``lang<TAB>text`` line per label; labels no real text can hold (a broken cluster, not NFC) are left out."""
+    skipped: Counter = Counter()
     with open(path, "w", encoding="utf-8") as fh:
         for lang, text in rows:
-            if "\t" not in text and "\n" not in text:
+            if problem := cluster_problem(text) or (shaper and shaper.problem(text)):
+                skipped[problem] += 1
+            elif "\t" not in text and "\n" not in text:
                 fh.write(f"{lang}\t{text}\n")
+    if skipped:
+        print(f"  {path.name}: left out {dict(skipped)}")
 
 
 def _read_tsv(path: Path) -> list[tuple[str, str]]:
@@ -502,6 +613,25 @@ def _read_tsv(path: Path) -> list[tuple[str, str]]:
             if text:
                 rows.append((lang, text))
     return rows
+
+
+def ctc_length(text: str) -> int:
+    """Frames a CTC model needs for ``text``: one per character, plus a blank between two identical ones."""
+    return len(text) + sum(a == b for a, b in zip(text, text[1:]))
+
+
+def text_frames(width: int, height: int) -> int:
+    """CTC frames that show the text of a ``width`` x ``height`` crop, once fitted into docTR's input."""
+    h, w = DOCTR_INPUT
+    return max(1, math.ceil(min(w, width * h / height) / (w / CTC_FRAMES)))
+
+
+def fits_doctr(text: str, size: tuple[int, int] | None = None) -> bool:
+    """Every docTR recognition model can learn the label (and, given the crop ``size``, read it in its frames)."""
+    n = ctc_length(text)
+    if len(text) > DOCTR_MAX_CHARS or n > CTC_FRAMES:
+        return False
+    return size is None or n <= MAX_FRAME_DENSITY * text_frames(*size)
 
 
 # =============================================================================
@@ -535,11 +665,14 @@ class CropWorker(Worker):
                 hand = self.selector.get_signature_font(text)
             hand = hand or self.selector.get_handwriting_font(text)
         strength = random.uniform(0.4, 1.0) if hand and random.random() < HAND_WARP_PROB else 0.0
-        img = self.gen.generate_image(text, font_path=hand, hand=strength)
-        if img is None:
-            return None
-        img.save(path, self.save[0], **self.save[1])
-        return text
+        for _ in range(RENDER_ATTEMPTS):
+            img = self.gen.generate_image(text, font_path=hand, hand=strength)
+            if img is None:
+                return None
+            if fits_doctr(text, img.size):
+                img.save(path, self.save[0], **self.save[1])
+                return text
+        return None  # too narrow for its label in every attempt
 
 
 def _handwriting_share(args) -> float:
@@ -550,6 +683,13 @@ def _handwriting_share(args) -> float:
 def _config(args) -> GenerationConfig:
     return GenerationConfig.flat(
         task="recognition",
+        # Real crops (reco_real_ml test set) sit tighter on the right and bottom of a word than on its left and top,
+        # often right on the ink. Boxes cutting into the ink are a detection error (fixed there): never rendered.
+        margin_scale=MARGIN_SCALE,
+        cut_prob=CUT_PROB,
+        cut_range=CUT_RANGE,
+        loose_prob=LOOSE_PROB,
+        loose_range=LOOSE_RANGE,
         output_dir=str(args.out),
         num_workers=args.workers,
         bg_image_dir=args.bg_dir,

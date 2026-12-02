@@ -5,11 +5,15 @@
 
 """Raw word sources per language: frequency lists, repairs and derived languages."""
 
+import bz2
+import html
+import io
 import random
 import re
+import tarfile
 import unicodedata
 import urllib.request
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 
 from ..components.vocabs import _BASE_VOCABS, VOCABS
@@ -27,6 +31,39 @@ __all__ = [
 
 _HERMIT = "https://raw.githubusercontent.com/hermitdave/FrequencyWords/master/content/2018"
 _FREKWENCJA = "https://raw.githubusercontent.com/frekwencja/most-common-words-multilingual/main/data/wordfrequency.info"
+
+_LEIPZIG = "https://downloads.wortschatz-leipzig.de/corpora"
+
+# Word frequencies of Wikipedia sentences (Leipzig Corpora Collection, CC BY 4.0) for the
+# languages whose other lists are short - frekwencja keeps only the top 5,000 words and the
+# subtitle lists of Indic languages are thin - or conversational where documents are not.
+# Ranked first; the words of the other list follow. Kurdish (Sorani) gets real words instead
+# of transliterated Kurmanji.
+LEIPZIG = {
+    "kn": "kan_wikipedia_2021_300K", "or": "ori_wikipedia_2021_100K", "pa": "pan_wikipedia_2021_300K",
+    "si": "sin_wikipedia_2021_100K", "gu": "guj_wikipedia_2021_100K", "te": "tel_wikipedia_2021_300K",
+    "ta": "tam_wikipedia_2021_1M", "ml": "mal_wikipedia_2021_300K", "bn": "ben_wikipedia_2021_1M",
+    "mr": "mar_wikipedia_2021_300K", "ne": "nep_wikipedia_2021_100K", "ur": "urd_wikipedia_2021_300K",
+    "ps": "pus_wikipedia_2021_30K", "sd": "snd_wikipedia_2021_100K", "ug": "uig_wikipedia_2021_30K",
+    "ckb": "ckb_wikipedia_2021_100K", "am": "amh_wikipedia_2021_30K", "ka": "kat_wikipedia_2021_300K",
+    "hy": "hye_wikipedia_2021_1M",
+    # languages without another list (Leipzig community = Bible, Jehovah's Witnesses and Wikipedia sentences)
+    "bo": "bod_community_2017", "dv": "div_wikipedia_2021_30K", "kab": "kab_community_2017",
+    "ee": "ewe_community_2017", "ln": "lin_community_2017", "wo": "wol_community_2017",
+    "bm": "bam_community_2017", "ff": "ful_community_2017", "ig": "ibo_community_2017",
+}  # fmt: skip
+# Words seen fewer times in the Leipzig sentences are mostly names, typos and foreign words.
+LEIPZIG_MIN_FREQ = 3
+
+# Wikipedia article dumps (CC BY-SA 4.0) of languages no word list covers: the words of the articles, counted.
+WIKIPEDIA = {
+    "ak": "twwiki", "syr": "arcwiki", "nqo": "nqowiki", "chr": "chrwiki", "iu": "iuwiki", "sat": "satwiki",
+    "mni-Mtei": "mniwiki", "zgh": "zghwiki", "bo": "bowiki", "dv": "dvwiki", "ee": "eewiki", "ln": "lnwiki",
+    "wo": "wowiki", "bm": "bmwiki", "ff": "ffwiki", "ig": "igwiki", "kab": "kabwiki",
+}  # fmt: skip
+_WIKI_DUMP = "https://dumps.wikimedia.org/{0}/latest/{0}-latest-pages-articles.xml.bz2"
+# Small wikis repeat few words: a word must appear this often in the articles.
+WIKI_MIN_FREQ = 2
 
 # Which list to download for a language code.
 SOURCE = {"sr-Latn": "sr", "sr-Cyrl": "sr", "zh": "zh_cn"}
@@ -55,6 +92,59 @@ def http_get(url: str, timeout: int = 120) -> bytes | None:
             return r.read() or None
     except Exception:
         return None
+
+
+# Articles only (namespace 0): templates and Lua modules are code ('end', 'local', 'then').
+_WIKI_TEXT = re.compile(r"<page>.*?<ns>0</ns>.*?<text[^>]*>(.*?)</text>.*?</page>", re.S)
+_WIKI_DROP = [
+    re.compile(r"<!--.*?-->", re.S),  # comments
+    re.compile(r"<(ref|math|code|pre|syntaxhighlight|gallery|timeline|score)\b[^>]*?/>", re.S | re.I),
+    re.compile(r"<(ref|math|code|pre|syntaxhighlight|gallery|timeline|score)\b.*?</\1\s*>", re.S | re.I),
+    re.compile(r"<[^>]+>"),  # remaining tags
+    re.compile(r"\[\[[^\[\]|]*:[^\[\]]*\]\]"),  # files, categories, interwiki: [[Namespace:...]]
+    re.compile(r"https?://\S+"),
+    re.compile(r"^[ \t]*[{|!].*$", re.M),  # table rows and cells
+    re.compile(r"__[A-Z]+__"),  # magic words
+]
+_WIKI_TEMPLATE = re.compile(r"\{\{[^{}]*\}\}")
+_WIKI_LINK = re.compile(r"\[\[(?:[^\[\]|]*\|)?([^\[\]]*)\]\]")  # [[target|label]] -> label
+_WIKI_EXT_LINK = re.compile(r"\[\S+\s([^\]]*)\]")  # [url label] -> label
+_KEEP_AT_EDGE = {"་"}  # Tibetan tsheg: ends every syllable inside a phrase
+
+
+def _strip_edges(token: str) -> str:
+    """``token`` without leading / trailing punctuation, symbols and separators (letters, marks, digits stay)."""
+
+    def edge(c: str) -> bool:
+        return c not in _KEEP_AT_EDGE and unicodedata.category(c)[0] in "PSZC"
+
+    start, end = 0, len(token)
+    while start < end and edge(token[start]):
+        start += 1
+    while end > start and edge(token[end - 1]):
+        end -= 1
+    return token[start:end]
+
+
+def wiki_word_counts(xml: str) -> Counter:
+    """Word counts of the article texts of a MediaWiki XML dump (templates, links, tables and tags removed)."""
+    counts: Counter = Counter()
+    for m in _WIKI_TEXT.finditer(xml):
+        text = html.unescape(m.group(1))
+        if text.lstrip().lower().startswith("#redirect"):
+            continue
+        for _ in range(8):  # nested templates, inside out
+            text, n = _WIKI_TEMPLATE.subn(" ", text)
+            if not n:
+                break
+        for pattern in _WIKI_DROP:
+            text = pattern.sub(" ", text)
+        text = _WIKI_EXT_LINK.sub(r" \1 ", _WIKI_LINK.sub(r"\1", text)).replace("'''", "").replace("''", "")
+        for token in text.split():
+            w = unicodedata.normalize("NFC", _strip_edges(token))
+            if w and not any(c.isdigit() for c in w) and "_" not in w:
+                counts[w] += 1
+    return counts
 
 
 # -----------------------------------------------------------------------------
@@ -157,6 +247,64 @@ def syllable_words(vocab_key: str, n: int, rng: random.Random, syllables: tuple[
     return ["".join(syllable() for _ in range(rng.randint(*syllables))) for _ in range(n)]
 
 
+# Hanyu Pinyin: the initials, the finals each initial takes, and the tone marks (on a / e, the o of ou, else the last
+# vowel). The syllables are those of the standard table; ``j q x y`` write ü as u.
+_PY_FINALS = {
+    "bpm": "a o ai ei ao an en ang eng i ie iao ian in ing u",
+    "f": "a o ei an en ang eng u",
+    "dt": "a e ai ei ao ou an ang eng ong i ie iao iu ian ing u uo ui uan un",
+    "nl": "a e ai ei ao ou an en ang eng ong i ie iao iu ian in iang ing u uo uan un ü üe",
+    "gkh": "a e ai ei ao ou an en ang eng ong u ua uo uai ui uan un uang",
+    "jqx": "i ia iao ie iu ian in iang ing iong u ue uan un",
+    "zh ch sh r z c s": "a e ai ei ao ou an en ang eng ong i u ua uo uai ui uan un uang",
+    "y": "a e ao ou an in ang ing ong i u ue uan un",
+    "w": "a o ai ei an en ang eng u",
+    "-": "a o e ai ei ao ou an en ang eng er",
+}
+_PY_TONES = {"a": "āáǎà", "e": "ēéěè", "i": "īíǐì", "o": "ōóǒò", "u": "ūúǔù", "ü": "ǖǘǚǜ"}
+
+
+def _pinyin_syllable(initial: str, final: str, tone: int) -> str:
+    """``initial + final`` with ``tone`` (1-4; 5 = neutral) on the vowel that carries it."""
+    if tone == 5:
+        return initial + final
+    if "a" in final or "e" in final:
+        i = final.index("a" if "a" in final else "e")
+    elif "ou" in final:
+        i = final.index("o")
+    else:
+        i = max(final.rfind(v) for v in "iouü")
+    return initial + final[:i] + _PY_TONES[final[i]][tone - 1] + final[i + 1 :]
+
+
+def pinyin_words(n: int, rng: random.Random) -> list[str]:
+    """``n`` toned pinyin words of 1-3 syllables (Zhōngguó, xuéxiào, lǜsè)."""
+    syllables = []
+    for initials, finals in _PY_FINALS.items():
+        for ini in initials.split() if " " in initials else list(initials):
+            for fin in finals.split():
+                syllables.append(("" if ini == "-" else ini, fin))
+    inner = [s for s in syllables if s[0]]  # a syllable without initial inside a word needs an apostrophe (Xī'ān)
+    out = []
+    for _ in range(n):
+        word = ""
+        for k in range(rng.choice((1, 2, 2, 2, 3))):
+            ini, fin = rng.choice(inner if k else syllables)
+            word += _pinyin_syllable(ini, fin, rng.choice((1, 2, 3, 4, 4, 5)))
+        out.append(word)
+    return out
+
+
+def tibetan_syllables(words: list[str]) -> list[str]:
+    """Syllables of Tibetan phrases (written without spaces), each closed by its tsheg as inside a phrase."""
+    out: dict[str, None] = {}
+    for w in words:
+        for syllable in w.split("་"):
+            if syllable:
+                out.setdefault(syllable + "་", None)
+    return list(out)
+
+
 # -----------------------------------------------------------------------------
 # Orthography repairs of the source lists
 # -----------------------------------------------------------------------------
@@ -252,6 +400,56 @@ class Corpus:
         path.write_bytes(data)
         return path
 
+    def leipzig_list(self, lang: str) -> list[str]:
+        """Words of the Leipzig Wikipedia corpus of ``lang`` (``LEIPZIG``), most frequent first; ``[]`` if none."""
+        name = LEIPZIG.get(lang)
+        if name is None:
+            return []
+        path = self.cache_dir / f"leipzig_{name}_words.txt"
+        if not path.exists():
+            if self.offline:
+                return []
+            data = http_get(f"{_LEIPZIG}/{name}.tar.gz", timeout=600)
+            if not data:
+                return []
+            with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tar:
+                member = next((m for m in tar.getmembers() if m.isfile() and m.name.endswith("-words.txt")), None)
+                handle = tar.extractfile(member) if member else None  # read only, nothing is extracted
+                words = handle.read() if handle else None
+            if not words:
+                return []
+            self.cache_dir.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(words)
+        counts: dict[str, int] = {}
+        for line in path.read_text("utf-8", errors="replace").splitlines():
+            parts = line.split("\t")  # id, word, frequency (community corpora: id, word, word, frequency)
+            if len(parts) in (3, 4) and parts[-1].isdigit() and int(parts[-1]) >= LEIPZIG_MIN_FREQ:
+                w = unicodedata.normalize("NFC", parts[1].strip())
+                counts[w] = counts.get(w, 0) + int(parts[-1])
+        return sorted(counts, key=lambda w: -counts[w])
+
+    def wikipedia_list(self, lang: str) -> list[str]:
+        """Words of the Wikipedia articles of ``lang`` (``WIKIPEDIA``), most frequent first; ``[]`` if none."""
+        name = WIKIPEDIA.get(lang)
+        if name is None:
+            return []
+        path = self.cache_dir / f"wiki_{name}_words.txt"
+        if not path.exists():
+            if self.offline:
+                return []
+            data = http_get(_WIKI_DUMP.format(name), timeout=1800)
+            if not data:
+                return []
+            counts = wiki_word_counts(bz2.decompress(data).decode("utf-8", errors="replace"))
+            self.cache_dir.mkdir(parents=True, exist_ok=True)
+            path.write_text("".join(f"{w}\t{n}\n" for w, n in counts.most_common()), encoding="utf-8")
+        words = []
+        for line in path.read_text("utf-8").splitlines():
+            w, _, n = line.rpartition("\t")
+            if w and n.isdigit() and int(n) >= WIKI_MIN_FREQ:
+                words.append(w)
+        return words
+
     def frequency_list(self, code: str) -> list[str]:
         """Words of a source list, most frequent first. hermitdave first, frekwencja fallback."""
         if code not in SECONDARY_ONLY:
@@ -282,7 +480,8 @@ class Corpus:
             code = SOURCE.get(lang, lang)
             fix = FIXES.get(code)
             words = [unicodedata.normalize("NFC", w.strip()) for w in self.frequency_list(code)]
-            self._raw[lang] = [w.translate(fix) for w in words] if fix else words
+            words = [w.translate(fix) for w in words] if fix else words
+            self._raw[lang] = list(dict.fromkeys(self.leipzig_list(lang) + self.wikipedia_list(lang) + words))
         return self._raw[lang]
 
     def raw_words(self, lang: str, rng: random.Random) -> list[str]:
@@ -304,11 +503,17 @@ class Corpus:
                     variants[unicodedata.normalize("NFD", c)[0]].append(c)
             return [_to_polytonic(w, rng, variants) for w in self._source("el")]
         if lang == "ckb":
+            if words := self.leipzig_list("ckb"):
+                return words
             return [t for t in (ku_latn_to_sorani(w, rng) for w in self._source("ku")) if t]
         if lang in ("qu", "mi"):
             return syllable_words(LANGUAGES[lang][0], 8000, rng, syllables=(1, 4))
         if lang in ("jv", "su"):  # scriptio continua: phrase-length tokens
             return syllable_words(LANGUAGES[lang][0], 8000, rng, syllables=(2, 7))
+        if lang == "zh-Latn":
+            return list(dict.fromkeys(pinyin_words(20000, rng)))
+        if lang == "bo":  # phrases without spaces: syllables, joined again later like Thai words
+            return tibetan_syllables(self._source("bo"))
 
         words = self._source(lang)
         if any(c in _PREBASE_MATRAS for c in VOCABS[LANGUAGES[lang][0]]):
@@ -322,4 +527,4 @@ class Corpus:
         return words
 
 
-SYNTHETIC_LANGUAGES = {"qu", "mi", "jv", "su"}  # no word list: syllable pseudo-words
+SYNTHETIC_LANGUAGES = {"qu", "mi", "jv", "su", "zh-Latn"}  # no word list: syllable pseudo-words

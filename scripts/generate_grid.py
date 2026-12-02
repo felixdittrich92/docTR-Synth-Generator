@@ -59,7 +59,15 @@ CROPS = [
     ("DEVANAGARI", "hi"), ("BENGALI", "bn"), ("GURMUKHI", "pa"), ("GUJARATI", "gu"), ("TAMIL", "ta"),
     ("TELUGU", "te"), ("KANNADA", "kn"), ("MALAYALAM", "ml"), ("SINHALA", "si"), ("THAI", "th"), ("LAO", "lo"),
     ("KHMER", "km"), ("MYANMAR", "my"), ("GEORGIAN", "ka"), ("ARMENIAN", "hy"), ("ETHIOPIC", "am"),
+    ("TIBETAN", "bo"), ("THAANA", "dv"), ("SYRIAC", "syr"), ("NKO", "nqo"), ("CHEROKEE", "chr"), ("CANADIAN", "iu"),
+    ("OL", "sat"), ("MEETEI", "mni-Mtei"), ("TIFINAGH", "zgh"), ("LATIN", "ee"), ("LATIN", "ak"), ("LATIN", "ig"),
+    ("LATIN", "kab"), ("LATIN", "zh-Latn"),
 ]  # fmt: skip
+# Letters a crop of these languages should show: words without them look like any Latin word.
+SHOW_LETTERS = {
+    "ee": "ɖɛƒɣŋɔʋƉƐƑƔŊƆƲ", "ak": "ɛɔƐƆ", "ig": "ịọụṅỊỌỤṄ", "kab": "čǧɛɣḍḥṛṣṭẓČǦƐƔḌḤṚṢṬẒ",
+    "zh-Latn": "ǎǐǒǔǖǘǚǜěĂǏǑǓǕǗǙǛĚ",
+}  # fmt: skip
 # Handwritten crops (filled-in forms, notes): one row, drawn by a hand (``hand_warp``).
 HAND_CROPS = [
     ("LATIN", "de"), ("CYRILLIC", "ru"), ("GREEK", "el"), ("ARABIC", "ar"), ("THAI", "th"), ("CJK", "ja"),
@@ -162,6 +170,9 @@ def recognition_crops(rec_out: Path, bg_dir: str | None, seed: int) -> list[tupl
     for lang, text in rng.sample(rows, min(len(rows), 400_000)):
         if 4 <= len(text) <= 13:
             pool[(_group(text), lang)].append(text)
+    for (group, lang), texts in pool.items():  # plain words with the language's own letters first
+        if lang in SHOW_LETTERS:
+            texts.sort(key=lambda t, show=set(SHOW_LETTERS[lang]): (not show & set(t), not t.isalpha()))
     cfg = GenerationConfig.flat(task="recognition", output_dir=str(rec_out), bg_image_dir=bg_dir)
     SyntheticDatasetGenerator(cfg).resolve_backgrounds()
     random.seed(seed)

@@ -172,6 +172,14 @@ class RecognitionConfig:
             per side) of extra margin around the word. Crops in the wild come from
             detector boxes, which are expanded around the ink and never sit exactly
             on it.
+        margin_scale: per side (left, top, right, bottom) factor on the margin drawn
+            from ``margin_range``.
+        cut_prob / cut_range: per side (left, top, right, bottom), the chance that the
+            box sits right on the ink (no padding), and how deep it may cut into the
+            ink at most (as a share of the text height; 0 = never).
+        loose_prob / loose_range: chance of a loose box instead (user crops, other
+            detectors, expanded boxes): every side draws its own margin from
+            ``loose_range`` (share of the text height), no scale and no cut.
         context_prob: chance the margin carries what real crops pick up from the page
             around a word - the cut-off descenders of the line above, the tops of the
             line below, an underline or a table rule. Fragments always run off the
@@ -182,6 +190,11 @@ class RecognitionConfig:
     padding: int = 2
     margin_prob: float = 0.7
     margin_range: tuple[float, float] = (0.0, 0.3)
+    margin_scale: tuple[float, float, float, float] = (1.0, 1.0, 1.0, 1.0)
+    cut_prob: tuple[float, float, float, float] = (0.0, 0.0, 0.0, 0.0)
+    cut_range: tuple[float, float, float, float] = (0.0, 0.0, 0.0, 0.0)
+    loose_prob: float = 0.0
+    loose_range: tuple[float, float] = (0.1, 0.5)
     context_prob: float = 0.35
 
 
@@ -206,6 +219,9 @@ class RealismConfig:
             paper, net of the paper's own texture (see
             :func:`~generator.components.legibility.local_ink_contrast`). An
             unreadable crop with a label is pure noise for a recogniser. 0 disables.
+        min_glyph_survival: recognition crops are also re-drawn until this share of the glyph core is still ink
+            in the finished crop (see :func:`~generator.components.legibility.glyph_survival`): words that
+            blur, noise or thresholding turned into a smudge or scattered dots. 0 disables.
         grayscale_prob / bitonal_prob: share of crops and pages delivered in grayscale
             or black-and-white, as office scanners, copiers, fax machines and the
             "B&W" mode of scanner apps produce them (see ``components/scan.py``).
@@ -236,6 +252,7 @@ class RealismConfig:
     min_ink_separation: float = 62.0
     crop_texture_std: float = 10.0
     min_local_contrast: float = 30.0
+    min_glyph_survival: float = 0.7
     grayscale_prob: float = 0.3
     bitonal_prob: float = 0.08
     max_contrast: float = 0.95

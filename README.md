@@ -8,8 +8,8 @@
 
 Synthetic training data for [docTR](https://github.com/mindee/doctr): word crops for
 **text recognition**, full document pages with word polygons for **text detection**, and word crops
-labelled with their **font style** (family, weight, italic, underline, colour ...), in ~100 languages
-and 24 scripts.
+labelled with their **font style** (family, weight, italic, underline, colour ...), in ~120 languages
+and 33 scripts.
 
 ![Detection pages (top), recognition crops with their labels (middle) and font style crops (bottom)](https://github.com/felixdittrich92/docTR-Synth-Generator/raw/main/docs/examples.jpg)
 
@@ -129,7 +129,7 @@ python -m generator.recipes.recognition preview --out european_rec   # look befo
 python -m generator.recipes.recognition render  --out european_rec   # resumable
 python -m generator.recipes.recognition verify  --out european_rec   # every vocab character rendered?
 
-# detection - pages in ~100 languages
+# detection - pages in ~120 languages
 python -m generator.recipes.detection prepare --languages all --out multilingual_det
 python -m generator.recipes.detection render  --out multilingual_det
 ```
@@ -137,12 +137,12 @@ python -m generator.recipes.detection render  --out multilingual_det
 Or run a ready-made build end to end (resumable; extra recipe options are passed through):
 
 ```bash
-python scripts/build_multilingual_detection.py   --out multilingual_det  # ~120k pages, 99 languages (~31 GB)
-python scripts/build_multilingual_recognition.py --out multilingual_rec  # 1.2M crops, 96 languages, no zh/ja/ko
-python scripts/build_font_style.py               --out font_style        # 300k style-labelled crops, 99 languages
+python scripts/build_multilingual_detection.py   --out multilingual_det  # ~120k pages, 117 languages (~31 GB)
+python scripts/build_multilingual_recognition.py --out multilingual_rec  # 1.2M crops, 114 languages, no zh/ja/ko
+python scripts/build_font_style.py               --out font_style        # 300k style-labelled crops, 117 languages
 ```
 
-`--languages` takes `european`, `multilingual` (every non-CJK vocab: 96 languages) or `all`, or
+`--languages` takes `european`, `multilingual` (every non-CJK vocab: 114 languages) or `all`, or
 codes such as `de,fr,ru`. `--num-train`, `--num-val` and `--min-char-count` set the size and the
 per-character floor (`--min-char-count-large`, default `50`, for the thousands of CJK ideographs and Hangul
 syllables). Recognition: `--handwriting-share` (default `0.05`) writes crops in one of ~60
@@ -183,7 +183,7 @@ models ([mindee/doctr#2025](https://github.com/mindee/doctr/issues/2025)), with 
 classes like [Lens](https://github.com/mixfont/lens):
 
 ```bash
-python scripts/build_font_style.py --out font_style        # 300k crops, 99 languages
+python scripts/build_font_style.py --out font_style        # 300k crops, 117 languages
 python -m generator.recipes.font_style preview --out font_style
 ```
 

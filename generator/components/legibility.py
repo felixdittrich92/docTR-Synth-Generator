@@ -24,7 +24,41 @@ from dataclasses import dataclass
 import numpy as np
 from PIL import Image
 
-__all__ = ["DegradationBudget", "local_ink_contrast"]
+__all__ = ["DegradationBudget", "local_ink_contrast", "glyph_survival"]
+
+
+def glyph_survival(image: Image.Image, alpha: Image.Image) -> float:
+    """Share of the glyph's core pixels the finished crop still shows as ink.
+
+    The crop is split into ink and paper by Otsu's threshold, the ink side being the one most of the glyph core
+    (``alpha >= 192``, or 75% of its peak for hairlines) falls on. Thresholding thin strokes, heavy blur or noise
+    can leave a word as scattered dots or a smudge whose core is half paper: such a crop is unreadable although its
+    contrast may still look fine.
+
+    Returns:
+        The recall of the core in the ink class (1.0 when there is nothing to measure).
+    """
+    if image.size != alpha.size:
+        return 1.0
+    lum = np.asarray(image.convert("L"), dtype=np.uint8)
+    cov = np.asarray(alpha, dtype=np.uint8)
+    core = cov >= min(192, int(cov.max() * 0.75))
+    if core.sum() < 8 or (~core).sum() < 8:
+        return 1.0
+    hist = np.bincount(lum.ravel(), minlength=256).astype(np.float64)
+    levels = np.arange(256)
+    w0 = np.cumsum(hist)
+    m0 = np.cumsum(hist * levels)
+    total, mean_all = w0[-1], m0[-1]
+    w1 = total - w0
+    with np.errstate(divide="ignore", invalid="ignore"):
+        between = (mean_all * w0 / total - m0) ** 2 / (w0 * w1)
+    if np.isnan(between).all():
+        return 0.0  # one single grey level: the glyph is not visible at all
+    threshold = int(np.nanargmax(between))
+    dark = lum <= threshold
+    ink = dark if dark[core].mean() >= 0.5 else ~dark
+    return float(ink[core].mean())
 
 
 def local_ink_contrast(image: Image.Image, alpha: Image.Image, window: int | None = None) -> float:
@@ -95,7 +129,9 @@ class DegradationBudget:
         height = max(4.0, float(height_px))
         # h/16 is where counters begin to close (stem ~ h/8, ink displaced by
         # half a stem); the previous h/12 sat right on the edge for dense text.
-        blur = height / 16.0
+        # Below 20px the stem is ~2px and is upscaled for the model on top of it:
+        # h/16 still smudged such words (readability audit), h/24 keeps them sharp.
+        blur = height / 16.0 if height >= 20.0 else height / 24.0
         if already_softened:
             blur *= 0.5
         return cls(

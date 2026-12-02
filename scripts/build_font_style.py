@@ -4,7 +4,7 @@
 # This program is licensed under the Apache License 2.0.
 # See LICENSE or go to <https://opensource.org/licenses/Apache-2.0> for full license details.
 
-r"""Build a multilingual font style dataset: 300,000 word crops in 99 languages.
+r"""Build a multilingual font style dataset: 300,000 word crops in 117 languages.
 
     python scripts/build_font_style.py --out font_style
     python scripts/build_font_style.py --out font_style --total 1000000 --languages european
@@ -35,7 +35,7 @@ from generator.recipes import font_style
 
 TOTAL = 300_000
 VAL_SHARE = 0.05
-LANGUAGES = "all"  # 99 languages, CJK included
+LANGUAGES = "all"  # 117 languages, CJK included
 
 
 def _step(step: str, out: Path, extra: list[str]) -> None:

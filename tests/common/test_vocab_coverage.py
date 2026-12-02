@@ -204,6 +204,9 @@ def test_all_vocabs_keys_synthesize_valid_clusters():
             and unicodedata.category(c)[0] in "LM"
             and _script_of(c) not in oversized
             and _script_of(c) != "?"
+            # the generic combining diacritics (Yoruba tones) have no script of their own: the recipes place them
+            # with ``combining_filler`` on a base letter they do not compose with
+            and _script_of(c) != "COMBINING"
         ]
         assert not gaps, f"{key}: uncovered letters/marks {[hex(ord(c)) for c in gaps]}"
 
@@ -262,3 +265,60 @@ def test_native_number_signs_never_sit_beside_ascii_digits():
     counts = Counter(c for w in out for c in w)
     assert all(counts[c] >= 6 for c in signs)
     assert not any(ch.isascii() and ch.isdigit() for w in out for ch in w)
+
+
+def test_coverage_tokens_are_nfc():
+    # a mark is never put on a letter it composes with (alef + hamza below = 'إ'): labels are NFC
+    import unicodedata
+
+    from generator.components.vocab_coverage import augment_words_for_coverage
+    from generator.components.vocabs import VOCABS
+
+    for key in ("arabic", "urdu", "persian", "bengali", "hindi", "multilingual"):
+        words = ["بيمار", "كلاهما", "ساده", "আমার", "भारत", "word"]
+        aug, _, _ = augment_words_for_coverage(words, set(VOCABS[key]), min_count=20, seed=3)
+        bad = [t for t in aug if unicodedata.normalize("NFC", t) != t]
+        assert not bad, (key, bad[:5])
+
+
+def test_cluster_problem():
+    from generator.components.vocab_coverage import _cut, cluster_problem
+
+    valid = [
+        "हिन्दी",
+        "தமிழ்",
+        "জগৎ",
+        "अंग्रेज़ी",
+        "အင်္ဂလိပ်",
+        "ခြင်္သေ့",
+        "ខ្មែរ",
+        "ใช่",
+        "ẹ́",
+        "ɛ́",
+        "ܫܠܡܐ̈",
+        "word",
+        "(हिन्दी)",
+        "ⵜⴰⵎⴰⵣⵉⵖⵜ",
+    ]
+    assert [w for w in valid if cluster_problem(w)] == []
+    invalid = {
+        "जुुलाई": "repeated_mark", "ใช่่": "repeated_mark", "ّار": "mark_without_letter", "(ा": "mark_without_letter",
+        "क्ि": "misplaced_virama", "ខ្": "dangling_stacker", "aँ": "mark_on_other_script", "ਹੋੈ": "two_vowel_signs",
+        "ใช่้": "two_tone_marks", "إ": "not_nfc",
+    }  # fmt: skip
+    assert {w: cluster_problem(w) for w in invalid} == invalid
+    for word in ("ថ្នាំលើកទឹកចិត្តជានិច្ច", "जातिविद्रोहशक्तियोंकोभी", "ପ୍ରଧାନମନ୍ତ୍ରୀଙ୍କରବିଦେଶ"):
+        for n in range(8, 17):  # never after a virama / coeng, never before a vowel sign
+            cut = _cut(word, n)
+            assert len(cut) <= n and word.startswith(cut) and not cluster_problem(cut), (word, n, cut)
+
+
+def test_coverage_tokens_have_valid_clusters():
+    from generator.components.vocab_coverage import augment_words_for_coverage, cluster_problem
+    from generator.components.vocabs import VOCABS
+
+    words = ["ថ្នាំលើកទឹកចិត្តជានិច្ច", "పరిచయమైన", "ଜାତୀୟତାବାଦୀ", "हिन्दी", "ใช่ไหม", "བོད་ཀྱི་", "ދިވެހި"]
+    for key in ("khmer", "telugu", "odia", "hindi", "thai", "tibetan", "dhivehi", "burmese", "multilingual"):
+        aug, _, _ = augment_words_for_coverage(words, set(VOCABS[key]), min_count=15, seed=5)
+        bad = [(t, cluster_problem(t)) for t in aug if cluster_problem(t)]
+        assert not bad, (key, bad[:5])

@@ -4,7 +4,7 @@
 # This program is licensed under the Apache License 2.0.
 # See LICENSE or go to <https://opensource.org/licenses/Apache-2.0> for full license details.
 
-r"""Build a multilingual detection dataset: ~120,000 pages in 99 languages.
+r"""Build a multilingual detection dataset: ~120,000 pages in 117 languages.
 
     python scripts/build_multilingual_detection.py --out multilingual_det
     python scripts/build_multilingual_detection.py --out multilingual_det --workers 32 --input-size 1536
@@ -41,7 +41,7 @@ from generator.recipes import detection
 
 TOTAL = 120_000
 VAL_SHARE = 0.05
-LANGUAGES = "all"  # 99 languages, CJK included
+LANGUAGES = "all"  # 117 languages, CJK included
 
 
 def _step(step: str, out: Path, extra: list[str]) -> None:

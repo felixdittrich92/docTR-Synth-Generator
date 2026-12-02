@@ -19,6 +19,7 @@ __all__ = [
     "filter_in_vocab",
     "augment_words_for_coverage",
     "is_large_script_char",
+    "cluster_problem",
 ]
 
 # ISO 639-1 code -> VOCABS key (only mappings whose vocab actually exists).
@@ -207,6 +208,72 @@ def _is_prebase_vowel(char: str) -> bool:
     return char in _PREBASE_VOWELS
 
 
+# Stackers: a consonant must follow (Khmer coeng, Myanmar virama). Myanmar writes kinzi as asat + virama (င်္).
+_STACKERS = {"\u17d2", "\u1039"}
+_KINZI = ("\u103a", "\u1039")
+# Scripts where one consonant takes at most one dependent vowel sign (two-part vowels are single NFC characters).
+_ONE_VOWEL_SIGN = {"DEVANAGARI", "BENGALI", "GURMUKHI", "GUJARATI", "ORIYA", "TAMIL", "TELUGU", "KANNADA",
+                   "MALAYALAM", "SINHALA", "THAANA", "MEETEI"}  # fmt: skip
+_TONE_MARKS = set("\u0e48\u0e49\u0e4a\u0e4b\u0ec8\u0ec9\u0eca\u0ecb")
+
+
+def _is_vowel_sign(char: str) -> bool:
+    if not char or not _is_mark(char):
+        return False
+    name = unicodedata.name(char, "")
+    return "VOWEL SIGN" in name or (name.startswith("THAANA") and char != "\u07b0")
+
+
+def cluster_problem(text: str) -> str | None:
+    """Why ``text`` cannot be a real label (a broken cluster, a stray mark), or ``None``.
+
+    A mark sits on a letter of its own script (the generic combining marks U+0300-036F on any letter), never twice in
+    a row; one dependent vowel sign per consonant where scripts allow only one; a virama follows a letter and is not
+    followed by a vowel sign; a stacker is followed by a consonant; Thai / Lao tone marks are not doubled; and the text
+    is NFC. Shaping (dotted circles) is checked separately with a font.
+    """
+    if unicodedata.normalize("NFC", text) != text:
+        return "not_nfc"
+    base = None
+    for i, c in enumerate(text):
+        prev, nxt = (text[i - 1] if i else ""), (text[i + 1] if i + 1 < len(text) else "")
+        if not _is_mark(c):
+            base = c if unicodedata.category(c).startswith("L") else None
+            continue
+        if base is None:
+            return "mark_without_letter"
+        name = unicodedata.name(c, "")
+        if not name.startswith("COMBINING") and _script_of(c) != _script_of(base):
+            return "mark_on_other_script"
+        if c == prev:
+            return "repeated_mark"
+        if _is_virama(c):
+            if _is_vowel_sign(nxt) or (_is_virama(prev) and (prev, c) != _KINZI):
+                return "misplaced_virama"
+            if c in _STACKERS and not (nxt and unicodedata.category(nxt).startswith("L")):
+                return "dangling_stacker"
+        if _is_vowel_sign(c) and _is_vowel_sign(prev) and _script_of(c) in _ONE_VOWEL_SIGN:
+            return "two_vowel_signs"
+        if c in _TONE_MARKS and prev in _TONE_MARKS:
+            return "two_tone_marks"
+    return None
+
+
+def _boundary(text: str, i: int) -> bool:
+    """True if a cluster ends before ``text[i]`` (where a character may be inserted or the text cut)."""
+    if i <= 0 or i >= len(text):
+        return True
+    return not _is_mark(text[i]) and not _is_virama(text[i - 1]) and not _is_prebase_vowel(text[i - 1])
+
+
+def _cut(text: str, n: int = 16) -> str:
+    """``text`` cut to at most ``n`` characters at a cluster boundary (whole if no boundary allows it)."""
+    if len(text) <= n:
+        return text
+    b = max((i for i in range(1, n + 1) if _boundary(text, i)), default=0)
+    return text[:b] if b else text
+
+
 # Representative base consonant per script, keyed by the script name returned by
 # ``_script_of``. Used only as a fallback when a target charset contains combining
 # marks of a script but none of that script's base letters (e.g. the
@@ -230,6 +297,10 @@ _CARRIER: dict[str, list[str]] = {
     "MYANMAR": ["\u1000"],  # ka
     "KHMER": ["\u1780"],  # ka
     "TIBETAN": ["\u0f40"],  # ka
+    "THAANA": ["\u0780"],  # haa
+    "SYRIAC": ["\u0710"],  # alaph
+    "NKO": ["\u07de"],  # ka
+    "MEETEI": ["\uabc0"],  # kok
     "JAVANESE": ["\ua98f"],  # ka
     "SUNDANESE": ["\u1b8a"],  # ka
     "CYRILLIC": ["\u0430"],  # a
@@ -294,11 +365,11 @@ def _make_token(
                 ]
                 if positions:
                     i = rng.choice(positions)
-                    return (word[: i + 1] + char + word[i + 1 :])[:16]
+                    return _cut(word[: i + 1] + char + word[i + 1 :])
             if base_letters:  # scaffold: always a consonant on both sides of the virama
                 lead = "".join(rng.choice(base_letters) for _ in range(rng.randint(1, 2)))
                 tail = "".join(rng.choice(base_letters) for _ in range(rng.randint(1, 2)))
-                return (lead + char + tail)[:16]
+                return _cut(lead + char + tail)
             return ""
         # A non-virama combining mark must sit on a base letter. Prefer inserting
         # it right after a letter of a real same-script word.
@@ -309,6 +380,8 @@ def _make_token(
             # After a letter that does not already carry a mark: a second matra
             # or a mark wedged between a consonant and its virama is a broken
             # cluster, which the shaper draws with a dotted circle.
+            # Never on a letter it composes with: alef + hamza below is drawn as 'إ', which NFC labels spell
+            # precomposed.
             positions = [
                 i
                 for i, c in enumerate(word)
@@ -316,15 +389,17 @@ def _make_token(
                 and c not in _PREBASE_VOWELS
                 and (i + 1 == len(word) or not _is_mark(word[i + 1]))
                 and (i == 0 or not _is_virama(word[i - 1]))
+                and unicodedata.normalize("NFC", c + char) == c + char
             ]
             if positions:
                 i = rng.choice(positions)
-                return (word[: i + 1] + char + word[i + 1 :])[:16]
-        # Fall back to a couple of same-script base letters.
-        if base_letters:
-            lead = "".join(rng.choice(base_letters) for _ in range(rng.randint(1, 2)))
+                return _cut(word[: i + 1] + char + word[i + 1 :])
+        # Fall back to a couple of same-script base letters (the one carrying the mark does not compose with it).
+        carriers = [c for c in base_letters if unicodedata.normalize("NFC", c + char) == c + char]
+        if carriers:
+            lead = "".join(rng.choice(base_letters) for _ in range(rng.randint(0, 1))) + rng.choice(carriers)
             tail = "".join(rng.choice(base_letters) for _ in range(rng.randint(0, 2)))
-            return (lead + char + tail)[:16]
+            return _cut(lead + char + tail)
         return ""  # no base letter available for this script -> cannot place validly
 
     # Non-mark character (letter or standalone modifier).
@@ -336,13 +411,15 @@ def _make_token(
             if not bases:
                 break
             word = rng.choice(bases)
-            positions = [i for i, c in enumerate(word) if unicodedata.category(c).startswith("L")]
+            positions = [
+                i for i, c in enumerate(word) if unicodedata.category(c).startswith("L") and _boundary(word, i)
+            ]
             if positions:
                 i = rng.choice(positions)
-                return (word[:i] + char + word[i:])[:16]
+                return _cut(word[:i] + char + word[i:])
         if base_letters:
             tail = "".join(rng.choice(base_letters) for _ in range(rng.randint(1, 2)))
-            return (char + tail)[:16]
+            return _cut(char + tail)
         return ""
     if unicodedata.category(char) == "Lm":
         # Modifier letters (Uzbek oʻ, ʼ) follow a letter inside a real word.
@@ -350,12 +427,16 @@ def _make_token(
             if not bases:
                 break
             word = rng.choice(bases)
-            positions = [i for i, c in enumerate(word) if c.isalpha() and unicodedata.category(c) != "Lm"]
+            positions = [
+                i
+                for i, c in enumerate(word)
+                if c.isalpha() and unicodedata.category(c) != "Lm" and _boundary(word, i + 1)
+            ]
             if positions:
                 i = rng.choice(positions)
-                return (word[: i + 1] + char + word[i + 1 :])[:16]
+                return _cut(word[: i + 1] + char + word[i + 1 :])
         if base_letters:
-            return (rng.choice(base_letters) + char + rng.choice(base_letters))[:16]
+            return _cut(rng.choice(base_letters) + char + rng.choice(base_letters))
         return char  # no host letter at all (e.g. Japanese ー on its own script bucket)
     if char.isupper() and char.lower() != char:
         # A capital belongs at the start of a word ("Ổng"), not wedged inside one
@@ -363,13 +444,13 @@ def _make_token(
         lower = [w for w in bases if w[:1].isalpha() and w[:1].islower()]
         if lower and rng.random() < 0.8:
             word = rng.choice(lower)
-            return (char + word[1:])[:16]
+            return _cut(char + word[1:])
         rest = [c for c in base_letters if c.islower()] or list(base_letters)
-        return (char + "".join(rng.choice(rest) for _ in range(rng.randint(0, 4))))[:16] if rest else char
+        return _cut(char + "".join(rng.choice(rest) for _ in range(rng.randint(0, 4)))) if rest else char
     if bases and rng.random() < 0.6:
         word = rng.choice(bases)
-        pos = rng.randint(0, len(word))
-        return (word[:pos] + char + word[pos:])[:16]
+        pos = rng.choice([i for i in range(len(word) + 1) if _boundary(word, i)])  # never inside a cluster
+        return _cut(word[:pos] + char + word[pos:])
     if base_letters:
         left = "".join(rng.choice(base_letters) for _ in range(rng.randint(0, 3)))
         right = "".join(rng.choice(base_letters) for _ in range(rng.randint(0, 3)))
@@ -487,6 +568,8 @@ def augment_words_for_coverage(
                 token = rng.choice(attested)  # real, attested word - correct combinations
             else:
                 token = _make_token(char, script_words, script_base_letters, rng)
+                if token and cluster_problem(token):
+                    continue  # a broken cluster or a non-NFC token could never be a real label
                 if token and accept is not None and not accept(token):
                     continue  # malformed for this script (or unrenderable): draw another
             if not token:

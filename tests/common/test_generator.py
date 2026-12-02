@@ -97,3 +97,54 @@ def test_generate_image_accepts_a_font_override(tiny_font_dir, temp_image_dir):
     gen = _gen(tiny_font_dir, temp_image_dir)
     font = next(iter(gen.font_selector.font_support_table))
     assert gen.generate_image("abc", font_path=font) is not None
+
+
+def test_margins_scale_and_cut(tiny_font_dir, temp_image_dir):
+    """Per-side margin scale; a cut sits past the padding, into the ink, no deeper than its share of the height."""
+    gen = _gen(
+        tiny_font_dir,
+        temp_image_dir,
+        margin_prob=1.0,
+        margin_range=(0.2, 0.2),
+        margin_scale=(1.0, 1.0, 0.5, 0.0),
+        cut_prob=(0.0, 0.0, 0.0, 1.0),
+        cut_range=(0.0, 0.0, 0.0, 0.1),
+    )
+    pad = gen.config.recognition.padding
+    random.seed(0)
+    for _ in range(50):
+        left, top, right, bottom = gen._margins(100)
+        assert (left, top, right) == (20, 20, 10)
+        assert -(pad + 10) <= bottom <= -pad  # past the padding, up to 10% of the height
+
+
+def test_loose_margins(tiny_font_dir, temp_image_dir):
+    """A loose box draws every side from loose_range on its own, ignoring scale and cuts."""
+    gen = _gen(
+        tiny_font_dir,
+        temp_image_dir,
+        margin_prob=1.0,
+        margin_scale=(0.0, 0.0, 0.0, 0.0),
+        cut_prob=(1.0, 1.0, 1.0, 1.0),
+        loose_prob=1.0,
+        loose_range=(0.1, 0.5),
+    )
+    random.seed(0)
+    sides = [gen._margins(100) for _ in range(50)]
+    assert all(10 <= m <= 50 for box in sides for m in box)
+    assert len(set(sides)) > 1 and any(len(set(box)) > 1 for box in sides)  # sides drawn on their own
+
+
+def test_cut_margins_compose(tiny_font_dir, temp_image_dir):
+    """A box cutting into the ink on every side still renders (context, rules and cells clip to the crop)."""
+    gen = _gen(
+        tiny_font_dir,
+        temp_image_dir,
+        context_prob=1.0,
+        cut_prob=(1.0, 1.0, 1.0, 1.0),
+        cut_range=(0.05, 0.05, 0.05, 0.1),
+    )
+    random.seed(1)
+    np.random.seed(1)
+    for _ in range(10):
+        assert gen.generate_image("Hello") is not None

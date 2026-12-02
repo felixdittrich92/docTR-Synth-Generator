@@ -598,6 +598,28 @@ def test_budget_tightens_degradations_for_small_text():
     assert small.max_noise_std < large.max_noise_std
 
 
+def test_glyph_survival():
+    from PIL import Image
+
+    from generator.components.legibility import glyph_survival
+
+    alpha = np.zeros((32, 96), np.uint8)
+    alpha[8:24, 10:86] = 255  # a solid 16px "glyph"
+    crisp = Image.fromarray(np.where(alpha > 0, 20, 235).astype(np.uint8)).convert("RGB")
+    assert glyph_survival(crisp, Image.fromarray(alpha)) > 0.95
+    # thresholding that broke the strokes into dots: 60% of the core turned paper
+    rng = np.random.default_rng(0)
+    dotted = np.where((alpha > 0) & (rng.random(alpha.shape) > 0.6), 20, 235).astype(np.uint8)
+    assert glyph_survival(Image.fromarray(dotted).convert("RGB"), Image.fromarray(alpha)) < 0.7
+    # light text on dark paper is ink too
+    inverted = Image.fromarray(np.where(alpha > 0, 235, 20).astype(np.uint8)).convert("RGB")
+    assert glyph_survival(inverted, Image.fromarray(alpha)) > 0.95
+    # one single grey level: the word vanished completely (no threshold exists)
+    flat = Image.fromarray(np.full(alpha.shape, 128, np.uint8)).convert("RGB")
+    assert glyph_survival(flat, Image.fromarray(alpha)) == 0.0
+    assert DegradationBudget.for_text_height(12).max_blur_radius == 0.5  # 12 / 24 below 20 px
+
+
 def test_budget_clamps_the_final_blur_range(tiny_font_dir):
     cfg = _cfg(tiny_font_dir, final_blur_radius_range=(3.0, 4.0), final_blur_prob=1.0)
     pipeline = build_budgeted_augmentations(cfg, DegradationBudget.for_text_height(12))

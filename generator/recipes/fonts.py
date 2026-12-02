@@ -50,6 +50,7 @@ __all__ = [
     "assign_fonts",
     "write_font_dir",
     "ManifestFontSelector",
+    "ReferenceShaper",
     "require_harfbuzz",
 ]
 
@@ -148,6 +149,21 @@ EXTRA_FONTS = [
     "notoserifgeorgian/NotoSerifGeorgian[wdth,wght].ttf",
     "notosansethiopic/NotoSansEthiopic[wdth,wght].ttf",
     "notoserifethiopic/NotoSerifEthiopic[wdth,wght].ttf", "abyssinicasil/AbyssinicaSIL-Regular.ttf",
+    # Tibetan, Thaana, Syriac, N'Ko, Cherokee, Canadian syllabics, Ol Chiki, Meetei Mayek, Tifinagh
+    "jomolhari/Jomolhari-Regular.ttf", "notoseriftibetan/NotoSerifTibetan[wght].ttf",
+    "notosansthaana/NotoSansThaana[wght].ttf",
+    "notosanssyriac/NotoSansSyriac[wght].ttf", "notosanssyriaceastern/NotoSansSyriacEastern[wght].ttf",
+    "notosanssyriacwestern/NotoSansSyriacWestern[wght].ttf",
+    "notosansnko/NotoSansNKo-Regular.ttf", "notosanscherokee/NotoSansCherokee[wght].ttf",
+    "notosanscanadianaboriginal/NotoSansCanadianAboriginal[wght].ttf",
+    "notosansolchiki/NotoSansOlChiki[wght].ttf", "notosansmeeteimayek/NotoSansMeeteiMayek[wght].ttf",
+    "notosanstifinagh/NotoSansTifinagh-Regular.ttf",
+    # Latin with the IPA letters of African orthographies (ɛ ɔ ŋ ɖ ɣ ʋ ɓ ɗ ƴ) and pinyin tone marks
+    "notosans/NotoSans[wdth,wght].ttf", "notoserif/NotoSerif[wdth,wght].ttf", "andika/Andika-Regular.ttf",
+    "gentiumbookplus/GentiumBookPlus-Regular.ttf", "charissil/CharisSIL-Regular.ttf",
+    # check boxes, bullets, arrows and maths of the shared signs
+    "notosanssymbols/NotoSansSymbols[wght].ttf", "notosanssymbols2/NotoSansSymbols2-Regular.ttf",
+    "notosansmath/NotoSansMath-Regular.ttf",
 ]  # fmt: skip
 _GOOGLE_FONTS_RAW = "https://raw.githubusercontent.com/google/fonts/main/ofl/"
 
@@ -158,7 +174,7 @@ OCCURRENCE_COVERAGE = 0.995
 RARE_LETTER_SHARE = 2e-4
 # Below this many full-coverage faces, the occurrence rule is used as well.
 MIN_FONTS_PER_LANGUAGE = 3
-_SCAN_VERSION = 1
+_SCAN_VERSION = 2  # 2: shaping rules of Tibetan, Syriac, N'Ko and Meetei Mayek
 _INKLESS = {"Zs", "Zl", "Zp", "Cc", "Cf"}
 
 
@@ -418,6 +434,46 @@ def write_font_dir(fonts: dict[Path, dict], lang_fonts: dict[str, list[Path]], f
 # -----------------------------------------------------------------------------
 # Selection at render time
 # -----------------------------------------------------------------------------
+
+
+class ReferenceShaper:
+    """Shapes a text with one face per complex script that draws the dotted circle U+25CC.
+
+    HarfBuzz marks a broken cluster (a vowel sign on an independent vowel, a sign inside a conjunct) with a dotted
+    circle only if the face has one: a few faces do not, and the render check cannot see the broken cluster there.
+    A label is checked once here, with a face of its script that has it, whatever face renders the crop.
+
+    Args:
+        font_dir: directory written by :func:`write_font_dir`.
+    """
+
+    def __init__(self, font_dir: str | Path):
+        font_dir = Path(font_dir)
+        manifest = json.loads((font_dir / "fonts.json").read_text(encoding="utf-8"))
+        self.fonts: dict[str, tuple] = {}
+        for name, info in sorted(manifest["fonts"].items()):
+            for script in info["complex"]:
+                if script in self.fonts:
+                    continue
+                font = hb.Font(hb.Face(hb.Blob.from_file_path(str(font_dir / name))))
+                dotted = font.get_nominal_glyph(0x25CC)
+                if dotted:
+                    self.fonts[script] = (font, dotted)
+
+    def problem(self, text: str) -> str | None:
+        """``"dotted_circle_<SCRIPT>"`` if a cluster of ``text`` is broken, else ``None``."""
+        if "\u25cc" in text:
+            return None
+        scripts = {script_of(c) for c in text if c.isalpha() or unicodedata.category(c)[0] == "M"}
+        for script in scripts & set(self.fonts):
+            font, dotted = self.fonts[script]
+            buf = hb.Buffer()
+            buf.add_str(text)
+            buf.guess_segment_properties()
+            hb.shape(font, buf, {})
+            if any(info.codepoint == dotted for info in buf.glyph_infos):
+                return f"dotted_circle_{script}"
+        return None
 
 
 class ManifestFontSelector(FontSelector):

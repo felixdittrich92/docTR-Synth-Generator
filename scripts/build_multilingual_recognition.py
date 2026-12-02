@@ -4,7 +4,7 @@
 # This program is licensed under the Apache License 2.0.
 # See LICENSE or go to <https://opensource.org/licenses/Apache-2.0> for full license details.
 
-r"""Build a multilingual recognition dataset: 1.2 million word crops, 96 languages.
+r"""Build a multilingual recognition dataset: 1.2 million word crops, 114 languages.
 
     python scripts/build_multilingual_recognition.py --out multilingual_rec
     python scripts/build_multilingual_recognition.py --out multilingual_rec --workers 32 --min-char-count 500

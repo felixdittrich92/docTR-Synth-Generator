@@ -46,7 +46,7 @@ from PIL import Image
 
 from ..components.config import GenerationConfig
 from ..components.page_generator import PageGenerator
-from ..components.vocab_coverage import augment_words_for_coverage
+from ..components.vocab_coverage import augment_words_for_coverage, cluster_problem
 from ..dataset_generator import SyntheticDatasetGenerator
 from .corpus import THAI_MOJIBAKE, Corpus
 from .fonts import ManifestFontSelector, assign_fonts, collect_fonts, require_harfbuzz, scan_fonts, write_font_dir
@@ -111,15 +111,15 @@ PUNCT_VARIANT_PROB = 0.18
 NUMERIC_SHARE = 0.08  # share of page candidates that are numbers/dates/prices
 MIX_PROB, MIX_SHARE = 0.3, 0.15  # non-Latin pages: 30% carry ~15% English tokens
 COVERAGE_MIN = 3  # every drawable vocab char appears >= N times in its language pool
-NO_SPACE = {"th": (2, 4), "lo": (2, 4), "km": (2, 4), "my": (2, 4), "ja": (2, 5), "zh": (2, 5)}
+NO_SPACE = {"th": (2, 4), "lo": (2, 4), "km": (2, 4), "my": (2, 4), "ja": (2, 5), "zh": (2, 5), "bo": (2, 5)}
 
 # Page share per writing system; split inside the family by LANG_MULT (default 1).
 GROUP_SHARE = {
     "latin": 0.40, "cyrillic": 0.09, "greek": 0.025, "hebrew": 0.025, "arabic": 0.08,
-    "devanagari": 0.04, "indic": 0.09, "sea": 0.05, "hy_ka_am": 0.03, "cjk": 0.17,
+    "devanagari": 0.04, "indic": 0.09, "sea": 0.05, "hy_ka_am": 0.03, "cjk": 0.17, "minor": 0.02,
 }  # fmt: skip
 LANG_MULT = {"en": 3.0, "zh": 1.2, "ja": 1.2, "ko": 0.8, "grc": 0.4, "sah": 0.5, "cnr": 0.5,
-             "uz-Cyrl": 0.7, "qu": 0.5, "mi": 0.5, "jv": 0.5, "su": 0.5, "ckb": 0.7}  # fmt: skip
+             "uz-Cyrl": 0.7, "qu": 0.5, "mi": 0.5, "jv": 0.5, "su": 0.5, "ckb": 0.7, "zh-Latn": 0.3}  # fmt: skip
 
 # Layout mix, roughly as documents occur in the wild: mostly running text, forms and
 # tables; ID cards and receipts are a small share. Vertical typesetting is normal for
@@ -159,6 +159,8 @@ def clean_pool(lang: str, words: list[str], rng: random.Random, max_len: int = 2
             stats["wrong_or_mixed_script"] += 1
         elif lang == "th" and THAI_MOJIBAKE.search(w):
             stats["mojibake"] += 1
+        elif cluster_problem(w):
+            stats["broken_cluster"] += 1  # typos of the sources: 'जुुलाई', 'ใช่่', a word opening with a mark
         elif lang == "zh" and not _is_gb2312(w):
             stats["traditional_or_rare_hanzi"] += 1  # the zh_cn list mixes in ~9% traditional text
         else:

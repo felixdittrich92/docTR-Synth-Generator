@@ -39,6 +39,11 @@ _LATIN = {
     "sv": "swedish", "tl": "tagalog", "tr": "turkish", "uz": "uzbek_latin", "vi": "vietnamese",
     "cy": "welsh", "yo": "yoruba", "zu": "zulu",
 }  # fmt: skip
+# Latin-script languages added with the IPA letters of Africa and the tone marks of pinyin: not in ``european``
+_LATIN_AFRICA_PINYIN = {
+    "ak": "akan", "bm": "bambara", "ee": "ewe", "ff": "fula", "ig": "igbo", "kab": "kabyle", "ln": "lingala",
+    "wo": "wolof", "zh-Latn": "pinyin",
+}  # fmt: skip
 _CYRILLIC = {
     "ru": "russian", "be": "belarusian", "uk": "ukrainian", "tt": "tatar", "tg": "tajik",
     "kk": "kazakh", "ky": "kyrgyz", "bg": "bulgarian", "mk": "macedonian", "mn": "mongolian",
@@ -58,11 +63,17 @@ _INDIC = {
     "si": "sinhala", "ml": "malayalam", "pa": "punjabi", "or": "odia",
 }  # fmt: skip
 _SEA = {"km": "khmer", "th": "thai", "lo": "lao", "my": "burmese", "jv": "javanese", "su": "sudanese"}
+# Scripts of a single (smaller) language each: one family with a small share of its own.
+_MINOR = {
+    "bo": "tibetan", "dv": "dhivehi", "syr": "syriac", "nqo": "nko", "chr": "cherokee", "iu": "inuktitut",
+    "sat": "santali", "mni-Mtei": "meitei", "zgh": "tamazight",
+}  # fmt: skip
 
 # code -> (docTR vocab key, script family). Every language vocab in vocabs.py is here
 # except "sanskrit"/"devanagari" (same letters as "hindi") and the combined keys.
 LANGUAGES: dict[str, tuple[str, str]] = {
     **{c: (k, "latin") for c, k in _LATIN.items()},
+    **{c: (k, "latin") for c, k in _LATIN_AFRICA_PINYIN.items()},
     **{c: (k, "cyrillic") for c, k in _CYRILLIC.items()},
     "el": ("greek", "greek"),
     "grc": ("greek_extended", "greek"),
@@ -76,6 +87,7 @@ LANGUAGES: dict[str, tuple[str, str]] = {
     "hy": ("armenian", "hy_ka_am"),
     "ka": ("georgian", "hy_ka_am"),
     "am": ("ethiopic", "hy_ka_am"),
+    **{c: (k, "minor") for c, k in _MINOR.items()},
     "ja": ("japanese", "cjk"),
     "ko": ("korean", "cjk"),
     "zh": ("simplified_chinese", "cjk"),
@@ -86,7 +98,8 @@ LANGUAGES: dict[str, tuple[str, str]] = {
 # ``multilingual`` leaves out Chinese/Japanese/Korean: tens of thousands of classes
 # need their own model and their own sampling strategy.
 PRESETS: dict[str, list[str]] = {
-    "european": [c for c, (_, g) in LANGUAGES.items() if g in ("latin", "cyrillic")] + ["el"],
+    "european": [c for c, (_, g) in LANGUAGES.items() if g in ("latin", "cyrillic") and c not in _LATIN_AFRICA_PINYIN]
+    + ["el"],
     "multilingual": [c for c in LANGUAGES if c not in ("ja", "ko", "zh")],
     "all": list(LANGUAGES),
 }
@@ -145,10 +158,15 @@ def primary_script(lang: str) -> str:
 SHARED_SIGNS = VOCABS["additional_signs"]
 
 
+# Letters of a language its docTR vocab leaves out: VOCABS["french"] is the vocab of docTR's released models and stays
+# as it is, docTR's "multilingual" vocab adds these.
+EXTRA_LETTERS = {"fr": "æœÿÆŒŸ"}
+
+
 @cache
 def lang_chars(lang: str) -> str:
-    """The characters a text of ``lang`` may contain: its docTR vocab and the shared signs."""
-    return "".join(dict.fromkeys(VOCABS[LANGUAGES[lang][0]] + SHARED_SIGNS))
+    """The characters a text of ``lang`` may contain: its docTR vocab, its extra letters and the shared signs."""
+    return "".join(dict.fromkeys(VOCABS[LANGUAGES[lang][0]] + EXTRA_LETTERS.get(lang, "") + SHARED_SIGNS))
 
 
 def allowed_scripts(lang: str) -> set[str]:
@@ -173,6 +191,12 @@ PUNCT: dict[str, tuple[str, str, list[str]]] = {
     "ETHIOPIC": ("።።።፣፣፤", "", []),
     "CJK": ("、、、。。。！？」』", "「『", ["「{}」", "（{}）"]),
     "JAVANESE": ("꧈꧈꧉", "", []),
+    "TIBETAN": ("།།།", "", ["《{}》"]),
+    "THAANA": ("،،،...؟", "(", ["({})"]),
+    "SYRIAC": ("،،،...؟:", "(", ["({})"]),
+    "NKO": ("߸߸߸...؟߹", "(", ["({})"]),
+    "OL": (",,,᱾᱾᱾..?!", "(", ["({})"]),
+    "MEETEI": (",,,꯫꯫꯫..?!", "(", ["({})"]),
     "NONE": ("", "", []),
 }
 _PUNCT_STYLE = {
@@ -210,4 +234,8 @@ COMPLEX_SCRIPT_TAGS: dict[str, set[str]] = {
     "KHMER": {"khmr"},
     "JAVANESE": {"java"},
     "SUNDANESE": {"sund"},
+    "TIBETAN": {"tibt"},
+    "SYRIAC": {"syrc"},
+    "NKO": {"nko "},
+    "MEETEI": {"mtei"},
 }

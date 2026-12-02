@@ -27,6 +27,7 @@ __all__ = [
     "digit_filler",
     "combining_filler",
     "cycle_sample",
+    "zipf_sample",
     "symbol_token",
 ]
 
@@ -108,11 +109,21 @@ def attach_punct(w: str, lang: str, charset: set[str], rng: random.Random, max_l
 _CYR_LIKE_LAT = set("аеорсухіјѕһёїә" + "АВЕКМНОРСТХІЈЅҮЁЇӘ")
 _GRK_LIKE_LAT = set("οινϊ" + "ΑΒΕΖΗΙΚΜΝΟΡΤΥΧΪ")
 _GRK_LIKE_CYR = set("οϊ" + "ΑΒΓΕΗΙΚΜΟΠΡΤΥΦΧΪ")
+# Letters of further scripts that Unicode's confusables table (confusables.txt) maps to a Latin letter, digit or sign:
+# a word made only of them ('ᎠᏓ' ~ 'DL', 'ⵏ' ~ 'l') is labelled in Latin (or not at all).
+_LIKE_LAT = {
+    "CHEROKEE": set("ᎠᎡᎢᎥᎩᎪᎫᎬᎮᏁᏃᏇᏋᏍᏐᏒᏓᏔᏕᏖᏙᏚᏞᏟᏢᏦᏧᏮᏰᏳᏴ"),
+    "CANADIAN": set("ᐃᐯᐳᐸᑌᑎᑭᑯᑲᒍᒥᒪᕼ"),
+    "TIFINAGH": set("ⴹⵊⵏⵔⵕⵜ"),  # + ⵜ, a plus sign
+    "NKO": set("ߊߋߌߓߕߠߡ"),
+}
 
 
 def is_ambiguous(word: str, script: str) -> bool:
     """True if the word renders identically to a different string in another script."""
     letters = {c for c in word if c.isalpha()}
+    if letters and script in _LIKE_LAT:
+        return letters <= _LIKE_LAT[script]
     if not letters or script not in ("CYRILLIC", "GREEK"):
         return False
     if script == "CYRILLIC":
@@ -227,14 +238,22 @@ def digit_filler(charset: set[str], missing: list[str], rng: random.Random, n_ea
 
 
 def combining_filler(charset: set[str], missing: list[str], rng: random.Random, n_each: int) -> list[str]:
-    """Base letter + combining mark tokens, for marks no real word supplied."""
+    """Base letter + combining mark tokens, for marks no real word supplied.
+
+    The base letters are of the mark's script (the generic combining diacritics U+0300-036F: Latin) and have no
+    precomposed form with the mark: 'a' + U+0301 is drawn exactly like 'á', which NFC labels always spell precomposed,
+    while Yoruba 'ẹ' + U+0301 has no precomposed letter and needs the mark.
+    """
     out = []
     for mark in missing:
         if not unicodedata.combining(mark):
             continue
-        bases = sorted(
-            c for c in charset if c.isalpha() and unicodedata.normalize("NFC", c + mark) != c + mark
-        ) or sorted(c for c in charset if c.isalpha() and c.isascii())
+        name = unicodedata.name(mark, "")
+        script = "LATIN" if name.startswith("COMBINING") else name.split(" ", 1)[0]
+        own = [c for c in charset if c.isalpha() and unicodedata.name(c, "").startswith(script)]
+        bases = sorted(c for c in own if unicodedata.normalize("NFC", c + mark) == c + mark) or sorted(own)
+        if not bases:
+            continue
         out += ["".join(rng.choice(bases) + mark for _ in range(rng.randint(1, 3))) for _ in range(n_each)]
     return out
 
@@ -249,6 +268,19 @@ def cycle_sample(words: list[str], k: int, rng: random.Random) -> list[str]:
         rng.shuffle(batch)
         out.extend(batch[: k - len(out)])
     return out
+
+
+def zipf_sample(ranked: list[str], k: int, rng: random.Random, exponent: float = 1.0, offset: int = 10) -> list[str]:
+    """``k`` samples of a frequency-ranked list, weight ``1 / (rank + offset) ** exponent``.
+
+    Real text is Zipfian: a few words ('the', 'and', Kannada 'ಮತ್ತು') make up a large share of every page. The
+    ``offset`` flattens the head, so the top word of a 150k-word list gets ~1% of the samples, not the ~8% of a plain
+    1/rank law (an ``exponent`` below 1 flattens the whole list).
+    """
+    if not ranked or k <= 0:
+        return []
+    weights = [1.0 / (rank + offset) ** exponent for rank in range(len(ranked))]
+    return rng.choices(ranked, weights=weights, k=k)
 
 
 # -----------------------------------------------------------------------------
@@ -402,6 +434,20 @@ for _c, _builders in {
     "¶": [lambda w, r: f"¶{_num(r, 1, 2)}", lambda w, r: "¶"],
     "←": [lambda w, r: "←", lambda w, r: f"←{w}", lambda w, r: f"{w}←"],
     "→": [lambda w, r: "→", lambda w, r: f"→{w}", lambda w, r: f"{w}→"],
+    "↑": [lambda w, r: "↑", lambda w, r: f"↑{_num(r, 1, 2)}%", lambda w, r: f"{w}↑"],
+    "↓": [lambda w, r: "↓", lambda w, r: f"↓{_num(r, 1, 2)}%", lambda w, r: f"{w}↓"],
+    "↔": [lambda w, r: "↔", lambda w, r: f"{w}↔", lambda w, r: f"↔{w}"],
+    "⇐": [lambda w, r: "⇐", lambda w, r: f"⇐{w}", lambda w, r: f"{w}⇐"],
+    "⇒": [lambda w, r: "⇒", lambda w, r: f"⇒{w}", lambda w, r: f"{w}⇒"],
+    "⇔": [lambda w, r: "⇔", lambda w, r: f"{w}⇔", lambda w, r: f"⇔{w}"],
+    "∂": [lambda w, r: "∂", lambda w, r: "∂x", lambda w, r: f"∂{w[:1]}", lambda w, r: "∂f/∂x"],
+    "∫": [lambda w, r: "∫", lambda w, r: "∫dx", lambda w, r: f"∫{w[:3]}"],
+    # check boxes and marks of forms: alone, or in front of the option they mark ('☒ Ja')
+    **{c: [lambda w, r, c=c: c, lambda w, r, c=c: c, lambda w, r, c=c: f"{c}{w}"] for c in "☐☑☒"},
+    **{c: [lambda w, r, c=c: c, lambda w, r, c=c: f"{w}{c}", lambda w, r, c=c: f"{c}{w}"] for c in "✓✗"},
+    # bullets in front of list items, stars of ratings
+    **{c: [lambda w, r, c=c: c, lambda w, r, c=c: f"{c}{w}"] for c in "■◆►"},
+    "★": [lambda w, r: "★", lambda w, r: f"★{w}", lambda w, r: "★" * r.randint(2, 5), lambda w, r: f"{_num(r, 1, 1)}★"],
 }.items():
     _SYMBOL_TEMPLATES[_c] = _builders
 for _c in "¼½¾⅓⅔⅛⅜⅝⅞":

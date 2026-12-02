@@ -15,10 +15,21 @@ from generator.components.vocabs import VOCABS
 from generator.recipes import render as render_mod
 from generator.recipes.corpus import Corpus, catalan_interpunct, fix_prebase_matras, sr_latn_to_cyrl, uzbek_apostrophes
 from generator.recipes.languages import PRESETS, primary_script, resolve_languages, script_of
-from generator.recipes.recognition import clean_words, group_weights, quotas
+from generator.recipes.recognition import (
+    CTC_FRAMES,
+    DOCTR_MAX_CHARS,
+    clean_words,
+    ctc_length,
+    fits_doctr,
+    group_weights,
+    mrz_tokens,
+    quotas,
+    text_frames,
+)
 from generator.recipes.text import (
     attach_punct,
     capitalize,
+    combining_filler,
     cycle_sample,
     digit_system,
     is_ambiguous,
@@ -26,6 +37,7 @@ from generator.recipes.text import (
     native_digit_systems,
     native_number_tokens,
     upper,
+    zipf_sample,
 )
 
 needs_shaping = pytest.mark.skipif(
@@ -116,6 +128,24 @@ def test_cycle_sample_repeats_evenly():
     assert max(counts.values()) - min(counts.values()) <= 1
 
 
+def test_combining_filler_uses_bases_without_a_precomposed_form():
+    charset = set(VOCABS["yoruba"])
+    tokens = combining_filler(charset, ["\u0301", "\u0300", "\u0304"], random.Random(0), 50)
+    assert len(tokens) == 150
+    for t in tokens:
+        assert unicodedata.normalize("NFC", t) == t  # never a decomposed 'á'
+        assert all(unicodedata.name(c).startswith(("LATIN", "COMBINING")) for c in t)
+
+
+def test_zipf_sample_favours_frequent_words_without_piling_up():
+    ranked = [f"w{i}" for i in range(10_000)]
+    counts = Counter(zipf_sample(ranked, 100_000, random.Random(0)))
+    assert counts["w0"] > 5 * counts["w500"] > 0  # the head is frequent
+    assert counts["w0"] < 0.02 * 100_000  # but no single word dominates
+    assert len(counts) > 5_000  # and the tail is still drawn
+    assert zipf_sample([], 5, random.Random(0)) == [] and zipf_sample(ranked, 0, random.Random(0)) == []
+
+
 # -- coverage synthesis ----------------------------------------------------------
 
 
@@ -147,6 +177,13 @@ def test_clean_words_filters_scripts_vocab_and_homoglyphs():
     words, stats = clean_words("ru", ["дом", "dом", "се", "дом", "ok", "a" * 40], charset, 100, rng)
     assert words == ["дом"]
     assert stats["wrong_or_mixed_script"] == 2 and stats["ambiguous_homoglyph"] == 1
+
+
+def test_every_script_gets_its_floor():
+    # one large Latin list and two tiny lists of other scripts in the same family
+    w = group_weights({"en": 200_000, "de": 200_000, "kn": 3_000, "ta": 100_000, "th": 50_000, "jv": 5_000})
+    assert w["kn"] >= 0.015 * 0.999 and abs(sum(w.values()) - 1) < 1e-9
+    assert w["jv"] < 0.015  # syllable pseudo-words are not lifted
 
 
 def test_weights_and_quotas():
@@ -308,14 +345,6 @@ def test_page_plan_negatives_do_not_change_text_pages():
     assert not any(p[2] for p in plain) and 5 <= sum(m[2] for m in mixed) <= 25
 
 
-def test_mrz_tokens_follow_the_machine_readable_alphabet():
-    from generator.recipes.recognition import mrz_tokens
-
-    tokens = mrz_tokens(200, random.Random(0))
-    assert all(len(t) == 30 and set(t) <= set("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789<") for t in tokens)
-    assert any("<<" in t for t in tokens)
-
-
 def test_legibility_is_measured_at_the_training_input_size():
     import numpy as np
 
@@ -342,3 +371,77 @@ def test_shared_signs_reach_every_language():
     rng = random.Random(0)
     for c in SHARED_SIGNS:  # each sign is written the way documents write it, and carries it
         assert all(c in symbol_token(c, "Wort", rng) for _ in range(20))
+
+
+def test_ctc_length_counts_blanks_between_repeats():
+    assert ctc_length("abc") == 3
+    assert ctc_length("<<<") == 5
+    assert ctc_length("") == 0
+
+
+def test_text_frames_follow_the_fitted_crop():
+    assert text_frames(128, 32) == 32  # fills the 32 x 128 input
+    assert text_frames(1000, 32) == 32  # wider crops are shrunk to the input width
+    assert text_frames(64, 32) == 16  # 64 px of text at 32 px height: 4 px per frame
+    assert text_frames(1, 100) == 1
+
+
+def test_fits_doctr():
+    assert fits_doctr("word")
+    assert not fits_doctr("a" * (DOCTR_MAX_CHARS + 1))  # SAR reads 30 characters
+    assert not fits_doctr("<" * 17)  # 17 + 16 blanks > 32 CTC frames
+    assert fits_doctr("hello", (200, 32))
+    assert not fits_doctr("hello", (20, 32))  # 5 characters on 5 frames: too dense
+    assert ctc_length("<" * 16) <= CTC_FRAMES
+
+
+def test_mrz_tokens_follow_the_machine_readable_alphabet_and_fit_doctr():
+    tokens = mrz_tokens(500, random.Random(0))
+    assert len(tokens) == 500
+    assert sum(fits_doctr(t) for t in tokens) / len(tokens) > 0.9
+    assert all(set(t) <= set("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789<") for t in tokens)
+    assert any("<<" in t for t in tokens)
+
+
+def test_wiki_word_counts_keep_article_words_only():
+    from generator.recipes.corpus import wiki_word_counts
+
+    xml = (
+        "<page><title>A</title><ns>0</ns><revision><text bytes='1'>"
+        "'''Kɔfi''' [[Ghana|Gaana]] mu {{Infobox|x=y}} &lt;ref&gt;cite&lt;/ref&gt; [[File:a.jpg|thumb]] का, ߟߊ߫</text>"
+        "</revision></page>"
+        "<page><title>Module:X</title><ns>828</ns><revision><text bytes='1'>local end then</text></revision></page>"
+    )
+    counts = wiki_word_counts(xml)
+    assert {"Kɔfi", "Gaana", "mu", "का", "ߟߊ߫"} <= set(counts)  # marks at the word edge stay ('का', 'ߟߊ߫')
+    assert not {"local", "end", "Infobox", "cite", "thumb", "File", "Ghana"} & set(counts)
+
+
+def test_pinyin_and_tibetan_tokens():
+    import random
+
+    from generator.recipes.corpus import _pinyin_syllable, pinyin_words, tibetan_syllables
+
+    cases = [("zh", "ong", 1, "zhōng"), ("g", "uo", 2, "guó"), ("l", "ü", 4, "lǜ"), ("h", "ui", 4, "huì")]
+    assert all(_pinyin_syllable(i, f, t) == out for i, f, t, out in cases)
+    assert _pinyin_syllable("d", "ou", 4) == "dòu" and _pinyin_syllable("m", "a", 5) == "ma"
+    words = pinyin_words(200, random.Random(0))
+    assert all(set(w) <= set(VOCABS["pinyin"]) for w in words)
+    assert tibetan_syllables(["བོད་ཀྱི་སྐད", "སྐད་ཡིག"]) == ["བོད་", "ཀྱི་", "སྐད་", "ཡིག་"]
+
+
+def test_new_languages_and_lookalikes():
+    from generator.recipes.languages import COMPLEX_SCRIPT_TAGS, LANGUAGES, PRESETS, primary_script
+    from generator.recipes.text import is_ambiguous
+
+    new = {"bo": "TIBETAN", "dv": "THAANA", "syr": "SYRIAC", "nqo": "NKO", "chr": "CHEROKEE", "iu": "CANADIAN",
+           "sat": "OL", "mni-Mtei": "MEETEI", "zgh": "TIFINAGH", "ee": "LATIN", "zh-Latn": "LATIN"}  # fmt: skip
+    assert all(primary_script(code) == script for code, script in new.items())
+    assert all(set(VOCABS[LANGUAGES[code][0]]) <= set(VOCABS["multilingual"]) for code in LANGUAGES if code not in
+               ("ja", "ko", "zh"))  # fmt: skip
+    assert {"TIBETAN", "SYRIAC", "NKO", "MEETEI"} <= set(COMPLEX_SCRIPT_TAGS)
+    assert not {"ee", "ak", "zh-Latn"} & set(PRESETS["european"])  # the European set stays as it was
+    assert {"ee", "bo", "zgh"} <= set(PRESETS["multilingual"])
+    # words made only of letters that look Latin are not labelled in the other script
+    assert is_ambiguous("ⵏ", "TIFINAGH") and is_ambiguous("ᎠᏓ", "CHEROKEE") and is_ambiguous("ᐯᑌ", "CANADIAN")
+    assert not is_ambiguous("ⵜⴰⵎⴰⵣⵉⵖⵜ", "TIFINAGH") and not is_ambiguous("ᏣᎳᎩ", "CHEROKEE")

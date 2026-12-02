@@ -16,6 +16,7 @@ light-on-dark band that thresholding would erase sends the page to grayscale
 instead, so a label never points at blank paper.
 """
 
+import io
 import random
 
 import numpy as np
@@ -23,7 +24,7 @@ from PIL import Image, ImageFilter
 
 from .config import GenerationConfig
 
-__all__ = ["apply_scan_tone", "to_bitonal"]
+__all__ = ["apply_scan_tone", "office_scan", "stroke_ratio", "to_bitonal"]
 
 Polygon = list[list[float]]
 
@@ -98,3 +99,64 @@ def apply_scan_tone(
     if r < realism.bitonal_prob + realism.grayscale_prob:
         return image.convert("L").convert("RGB")
     return image
+
+
+def stroke_ratio(alpha: Image.Image, height: float) -> float:
+    """Stroke width of the glyphs as a share of the text height: the erosions (3x3) it takes to remove 90% of the
+    ink, twice (a stroke loses a pixel on each side per erosion)."""
+    mask = alpha.point(lambda v: 255 if v >= 128 else 0)
+    total = int(np.count_nonzero(np.asarray(mask)))
+    if total == 0 or height <= 0:
+        return 0.0
+    steps = 0
+    while steps < 30 and np.count_nonzero(np.asarray(mask)) > 0.1 * total:
+        mask = mask.filter(ImageFilter.MinFilter(3))
+        steps += 1
+    return 2.0 * steps / height
+
+
+def office_scan(
+    alpha: Image.Image, text_px: tuple[float, float] = (8.0, 12.0), bold: bool = False
+) -> tuple[Image.Image, Image.Image]:
+    """The word of ``alpha`` (glyph coverage of a finished crop) as a low-resolution office scan.
+
+    Pages scanned or faxed at 100-150 dpi carry 10-14 px words: near-black ink on near-white paper, strokes thickened
+    by toner spread and the optics, sampled at a few pixels per stroke. The coverage is printed in office tones,
+    sometimes spread by a pixel (regular strokes only), blurred like scanner optics, area-sampled until the letters
+    are ``text_px`` px high, levelled like a scanner does (darkest ink to near-black) and at times thresholded
+    (copier / fax) or JPEG-compressed. Returns the scan and its coverage at the same size.
+    """
+    a = np.asarray(alpha, dtype=np.uint8)
+    rows = np.where(a.max(axis=1) > 64)[0]
+    height = float(rows[-1] - rows[0] + 1) if len(rows) else float(a.shape[0])
+    # Heavy strokes (faux bold, black weights) close their counters once shrunk: no toner spread on them, and
+    # their letters stay at least 11 px high. Regular strokes get the spread a toner page shows.
+    heavy = bold or stroke_ratio(alpha, height) > 0.08
+    if not heavy and height >= 18 and random.random() < 0.6:  # toner spread: a pixel of ink around every stroke
+        alpha = alpha.filter(ImageFilter.MaxFilter(3))
+    cov = np.asarray(alpha, dtype=np.float32) / 255.0
+    ink, paper = random.uniform(0.0, 70.0), random.uniform(205.0, 250.0)
+    lum = paper + (ink - paper) * cov + np.random.normal(0.0, random.uniform(1.0, 4.0), cov.shape)
+    image = Image.fromarray(np.clip(lum, 0, 255).astype(np.uint8))
+    image = image.filter(ImageFilter.GaussianBlur(height * random.uniform(0.015, 0.045)))
+    lo, hi = text_px
+    scale = random.uniform(max(lo, 11.0) if heavy else lo, max(hi, 11.0) if heavy else hi) / height
+    if scale < 1.0:
+        size = (max(1, round(image.width * scale)), max(1, round(image.height * scale)))
+        image, alpha = image.resize(size, Image.Resampling.BOX), alpha.resize(size, Image.Resampling.BOX)
+    # scanners level the page (darkest ink to black, paper to white): strokes thinner than a pixel stay dark
+    lum = np.asarray(image, dtype=np.float32)
+    dark, light = float(np.percentile(lum, 1)), float(np.percentile(lum, 99))
+    if light - dark > 10:
+        ink, paper = random.uniform(0.0, 40.0), random.uniform(215.0, 250.0)
+        lum = ink + (np.clip(lum, dark, light) - dark) / (light - dark) * (paper - ink)
+        image = Image.fromarray(lum.astype(np.uint8))
+    if random.random() < 0.2:  # copier / fax: black and white at the scan resolution
+        cut = (ink + paper) / 2
+        image = image.point(lambda v: 0 if v < cut else 255)
+    image = image.convert("RGB")
+    if random.random() < 0.5:
+        buf = io.BytesIO()
+        image.save(buf, "JPEG", quality=random.randint(40, 85))
+        image = Image.open(io.BytesIO(buf.getvalue())).convert("RGB")
+    return image, alpha

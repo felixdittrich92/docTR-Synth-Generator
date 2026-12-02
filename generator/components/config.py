@@ -222,6 +222,10 @@ class RealismConfig:
         min_glyph_survival: recognition crops are also re-drawn until this share of the glyph core is still ink
             in the finished crop (see :func:`~generator.components.legibility.glyph_survival`): words that
             blur, noise or thresholding turned into a smudge or scattered dots. 0 disables.
+        office_scan_prob / office_scan_text_px: share of recognition crops delivered as a low-resolution office
+            scan (near-black ink on near-white paper, ink spread, optical blur, letters shrunk to
+            ``office_scan_text_px`` px, sometimes black-and-white or JPEG) - the 10-14 px words of pages scanned at
+            100-150 dpi (37% of the FUNSD words). The legibility checks are run again at that size. 0 disables.
         grayscale_prob / bitonal_prob: share of crops and pages delivered in grayscale
             or black-and-white, as office scanners, copiers, fax machines and the
             "B&W" mode of scanner apps produce them (see ``components/scan.py``).
@@ -253,6 +257,8 @@ class RealismConfig:
     crop_texture_std: float = 10.0
     min_local_contrast: float = 30.0
     min_glyph_survival: float = 0.7
+    office_scan_prob: float = 0.0
+    office_scan_text_px: tuple[float, float] = (8.0, 12.0)
     grayscale_prob: float = 0.3
     bitonal_prob: float = 0.08
     max_contrast: float = 0.95

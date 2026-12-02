@@ -16,7 +16,7 @@ from .config import GenerationConfig
 from .font_selector import FontSelector
 from .font_styles import StyleSpec, color_name, hand_warp, paint_highlight
 from .legibility import DegradationBudget, glyph_survival, local_ink_contrast
-from .scan import apply_scan_tone
+from .scan import apply_scan_tone, office_scan
 from .text_renderer import TextRenderer, TextStyle
 from .text_styling import (
     apply_final_degradations,
@@ -170,8 +170,17 @@ class TextImageGenerator:
                 readable = min_contrast <= 0 or local_ink_contrast(image, alpha) >= min_contrast
                 # (an outlined word's fill is a second tone: legitimately on the paper side of the threshold)
                 survives = min_survival <= 0 or outline_width > 0 or glyph_survival(image, alpha) >= min_survival
-                if readable and survives:
-                    return image, (self._measure_ink(image, alpha, self._last_ink) if spec is not None else {})
+                if not (readable and survives):
+                    continue
+                realism = self.config.realism
+                if spec is None and outline_width == 0 and random.random() < realism.office_scan_prob:
+                    # a low-resolution office scan of the word, judged again at the size it is delivered in
+                    image, alpha = office_scan(alpha, realism.office_scan_text_px, bold=bold_width > 0)
+                    if (min_contrast > 0 and local_ink_contrast(image, alpha) < min_contrast) or (
+                        min_survival > 0 and glyph_survival(image, alpha) < min_survival
+                    ):
+                        continue
+                return image, (self._measure_ink(image, alpha, self._last_ink) if spec is not None else {})
         return None
 
     @staticmethod

@@ -620,6 +620,25 @@ def test_glyph_survival():
     assert DegradationBudget.for_text_height(12).max_blur_radius == 0.5  # 12 / 24 below 20 px
 
 
+def test_office_scan():
+    from PIL import Image
+
+    from generator.components.scan import office_scan, stroke_ratio
+
+    alpha = np.zeros((60, 240), np.uint8)
+    for x in range(20, 220, 24):  # vertical strokes 4 px wide, 40 px high
+        alpha[10:50, x : x + 4] = 255
+    assert 0.08 < stroke_ratio(Image.fromarray(alpha), 40) < 0.12  # 4 px strokes on 40 px text
+    image, small = office_scan(Image.fromarray(alpha), (8.0, 12.0))
+    # shrunk until the letters are 8-12 px (11 px at least for heavy strokes), coverage kept aligned
+    assert image.size == small.size and 10 <= image.size[1] <= 20
+    lum = np.asarray(image.convert("L"), dtype=np.float32)
+    assert lum.min() < 90 and lum.max() > 180  # levelled like a scanner: dark ink, light paper
+    thin = np.zeros((60, 240), np.uint8)
+    thin[10:50, 20:22] = 255
+    assert stroke_ratio(Image.fromarray(thin), 40) < 0.08
+
+
 def test_budget_clamps_the_final_blur_range(tiny_font_dir):
     cfg = _cfg(tiny_font_dir, final_blur_radius_range=(3.0, 4.0), final_blur_prob=1.0)
     pipeline = build_budgeted_augmentations(cfg, DegradationBudget.for_text_height(12))

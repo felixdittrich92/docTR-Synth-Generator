@@ -333,6 +333,16 @@ def prepare(args) -> None:
         else:
             print(f"  {lang:8s} no usable words - skipped")
     langs = [lang for lang in langs if lang in pools]
+    if getattr(args, "focus_chars", None):
+        # A shard about look-alike letters: each language keeps the (real, frequency-ranked) words that contain one of
+        # its focus characters, so the model sees them in many words, fonts and degradations
+        focus = json.loads(Path(args.focus_chars).read_text(encoding="utf-8"))
+        for lang in langs:
+            chars = set(focus.get(lang, ""))
+            pools[lang] = [w for w in pools[lang] if set(w) & chars]
+            clean_stats[lang]["focus_kept"] = len(pools[lang])
+        langs = [lang for lang in langs if pools[lang]]
+        print(f"  focus characters: {len(langs)} languages keep words with them")
 
     print("Fonts ...")
     lang_fonts = _fonts(args, langs, pools, meta)
@@ -695,6 +705,7 @@ def _config(args) -> GenerationConfig:
         bg_image_dir=args.bg_dir,
         output_jpeg=not args.png,
         output_jpeg_quality=JPEG_QUALITY,
+        office_scan_prob=getattr(args, "office_scan_share", 0.0),
     )
 
 
@@ -889,6 +900,18 @@ def main(argv: list[str] | None = None) -> None:
         default=HANDWRITING_SHARE,
         help="share of crops written in a handwriting face (downloaded once and cached; printed if none fits; "
         "off with --offline)",
+    )
+    p.add_argument(
+        "--focus-chars",
+        default=None,
+        help="JSON {language: characters}: keep only the words containing one of them (a look-alike letters shard)",
+    )
+    p.add_argument(
+        "--office-scan-share",
+        type=float,
+        default=0.0,
+        help="share of crops delivered as a low-resolution office scan (letters 8-12 px, as on pages scanned at "
+        "100-150 dpi; legibility re-checked at that size)",
     )
     p.add_argument("--samples", type=int, default=6, help="preview: crops per script")
     args = p.parse_args(argv)

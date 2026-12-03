@@ -16,7 +16,7 @@ from .config import GenerationConfig
 from .font_selector import FontSelector
 from .font_styles import StyleSpec, color_name, hand_warp, paint_highlight
 from .legibility import DegradationBudget, glyph_survival, local_ink_contrast
-from .scan import apply_scan_tone, office_scan
+from .scan import apply_scan_tone, dot_matrix, office_scan
 from .text_renderer import TextRenderer, TextStyle
 from .text_styling import (
     apply_final_degradations,
@@ -163,8 +163,11 @@ class TextImageGenerator:
             if coverage is None:
                 continue
             strength = spec.hand if spec is not None else hand
+            dotted = False
             if strength > 0:
                 coverage = hand_warp(coverage, strength, np.random.default_rng(random.getrandbits(32)))
+            elif spec is None and outline_width == 0 and random.random() < self.config.realism.dot_matrix_prob:
+                coverage, dotted = dot_matrix(coverage), True
             for _ in range(max(1, self.config.core.max_attempts)):
                 image, alpha = self._compose(text, font_path, font_size, coverage, outline_width, bold_width, spec)
                 readable = min_contrast <= 0 or local_ink_contrast(image, alpha) >= min_contrast
@@ -173,9 +176,13 @@ class TextImageGenerator:
                 if not (readable and survives):
                     continue
                 realism = self.config.realism
-                if spec is None and outline_width == 0 and random.random() < realism.office_scan_prob:
-                    # a low-resolution office scan of the word, judged again at the size it is delivered in
-                    image, alpha = office_scan(alpha, realism.office_scan_text_px, bold=bold_width > 0)
+                # (dots shrunk to a few pixels merge into a smudge: a printed dot-matrix word is never scanned small)
+                if spec is None and outline_width == 0 and not dotted and random.random() < realism.office_scan_prob:
+                    # a low-resolution office scan of the word, judged again at the size it is delivered in; a lone
+                    # character or two keep 9 px at least (a crossbar or a tail is all that tells them apart)
+                    lo, hi = realism.office_scan_text_px
+                    px = (max(lo, 9.0), max(hi, 11.0)) if len(text) <= 2 else (lo, hi)
+                    image, alpha = office_scan(alpha, px, bold=bold_width > 0)
                     if (min_contrast > 0 and local_ink_contrast(image, alpha) < min_contrast) or (
                         min_survival > 0 and glyph_survival(image, alpha) < min_survival
                     ):

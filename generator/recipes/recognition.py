@@ -69,6 +69,7 @@ from .text import (
     combining_filler,
     cycle_sample,
     digit_filler,
+    field_tokens,
     is_ambiguous,
     mixes_digit_systems,
     native_digit_systems,
@@ -455,7 +456,9 @@ def prepare(args) -> None:
             n_alone = round(n * PUNCT_ALONE_SHARE) if alone else 0
             out += [(lang, t) for t in short_tokens(lang, short_words[split].get(lang, []), n_short)]
             out += [(lang, rng.choice(alone)) for _ in range(n_alone)]
-            n_words = n - n_short - n_alone
+            n_field = min(round(n * getattr(args, "field_share", 0.0)), n - n_short - n_alone)
+            out += [(lang, t) for t in field_tokens(lang, ws, n_field, charsets[lang], rng)]
+            n_words = n - n_short - n_alone - n_field
             ranked_words = freq_words[split].get(lang, [])
             n_freq = round(n_words * FREQ_SHARE) if ranked_words else 0
             out += [(lang, w) for w in frequent_tokens(lang, ranked_words, n_freq)]
@@ -691,14 +694,15 @@ def _handwriting_share(args) -> float:
 
 
 def _config(args) -> GenerationConfig:
+    tight = getattr(args, "tight_share", 0.0)
     return GenerationConfig.flat(
         task="recognition",
         # Real crops (reco_real_ml test set) sit tighter on the right and bottom of a word than on its left and top,
         # often right on the ink. Boxes cutting into the ink are a detection error (fixed there): never rendered.
         margin_scale=MARGIN_SCALE,
-        cut_prob=CUT_PROB,
+        cut_prob=tuple(max(p, tight) for p in CUT_PROB),
         cut_range=CUT_RANGE,
-        loose_prob=LOOSE_PROB,
+        loose_prob=LOOSE_PROB * (1.0 - tight),
         loose_range=LOOSE_RANGE,
         output_dir=str(args.out),
         num_workers=args.workers,
@@ -706,6 +710,8 @@ def _config(args) -> GenerationConfig:
         output_jpeg=not args.png,
         output_jpeg_quality=JPEG_QUALITY,
         office_scan_prob=getattr(args, "office_scan_share", 0.0),
+        office_scan_text_px=tuple(getattr(args, "office_scan_px", (8.0, 12.0))),
+        dot_matrix_prob=getattr(args, "dot_matrix_share", 0.0),
     )
 
 
@@ -912,6 +918,27 @@ def main(argv: list[str] | None = None) -> None:
         default=0.0,
         help="share of crops delivered as a low-resolution office scan (letters 8-12 px, as on pages scanned at "
         "100-150 dpi; legibility re-checked at that size)",
+    )
+    p.add_argument(
+        "--office-scan-px",
+        type=lambda s: tuple(float(v) for v in s.split(",")),
+        default=(8.0, 12.0),
+        help="LO,HI: height of the words of an office scan in px (6,10 for 70-100 dpi pages)",
+    )
+    p.add_argument(
+        "--tight-share",
+        type=float,
+        default=0.0,
+        help="chance per side that the box sits right on the ink (on top of the default cuts): form and receipt "
+        "word boxes are tight",
+    )
+    p.add_argument("--dot-matrix-share", type=float, default=0.0, help="share of crops printed by a dot-matrix printer")
+    p.add_argument(
+        "--field-share",
+        type=float,
+        default=0.0,
+        help="share of each language's samples that are receipt / form tokens (prices, '@28,000', quantities, "
+        "codes, lone characters, capital field labels)",
     )
     p.add_argument("--samples", type=int, default=6, help="preview: crops per script")
     args = p.parse_args(argv)

@@ -17,7 +17,10 @@ from generator.recipes.corpus import Corpus, catalan_interpunct, fix_prebase_mat
 from generator.recipes.languages import PRESETS, primary_script, resolve_languages, script_of
 from generator.recipes.recognition import (
     CTC_FRAMES,
+    CUT_PROB,
     DOCTR_MAX_CHARS,
+    LOOSE_PROB,
+    _config,
     clean_words,
     ctc_length,
     fits_doctr,
@@ -32,6 +35,7 @@ from generator.recipes.text import (
     combining_filler,
     cycle_sample,
     digit_system,
+    field_tokens,
     is_ambiguous,
     mixes_digit_systems,
     native_digit_systems,
@@ -401,6 +405,42 @@ def test_mrz_tokens_follow_the_machine_readable_alphabet_and_fit_doctr():
     assert sum(fits_doctr(t) for t in tokens) / len(tokens) > 0.9
     assert all(set(t) <= set("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789<") for t in tokens)
     assert any("<<" in t for t in tokens)
+
+
+def test_field_tokens_are_receipt_and_form_text():
+    charset = set(VOCABS["english"])
+    words = ["total", "name", "date", "to", "box", "amount", "signature"]
+    tokens = field_tokens("en", words, 2000, charset, random.Random(0))
+    assert len(tokens) == 2000 and all(set(t) <= charset and len(t) <= 24 for t in tokens)
+    share = lambda f: sum(map(f, tokens)) / len(tokens)  # noqa: E731
+    assert share(lambda t: "@" in t) > 0.07  # unit prices: '@28,000', '2@'
+    assert share(lambda t: any(c.isdigit() for c in t) and ("." in t or "," in t)) > 0.2  # prices
+    assert share(lambda t: t.rstrip(":.").isalpha() and t.rstrip(":.").isupper() and len(t) > 1) > 0.2  # labels
+    assert {"TO", "TO:", "BOX"} & set(tokens)
+    assert share(lambda t: len(t) == 1) > 0.04 and "I" not in tokens and "O" not in tokens
+    # thousands grouped either way: '25.000' and '52,000'
+    assert any(len(t) == 6 and t[2] == "." and t[3:].isdigit() for t in tokens)
+    assert any(len(t) == 6 and t[2] == "," and t[3:].isdigit() for t in tokens)
+    # no words: no labels, no endless loop; a charset without digits drops what it cannot hold
+    assert all(
+        not t.isalpha() or len(t) == 1 or t in {"Qty", "QTY", "PCS", "pcs"}
+        for t in field_tokens("en", [], 300, charset, random.Random(1))
+    )
+    assert field_tokens("en", words, 100, set("abc"), random.Random(2)) == []
+
+
+def test_shard_flags_reach_the_generation_config(tmp_path):
+    args = Namespace(
+        out=tmp_path, workers=1, bg_dir=None, png=False, office_scan_share=1.0, office_scan_px=(7.0, 11.0),
+        tight_share=0.85, dot_matrix_share=0.5,
+    )  # fmt: skip
+    cfg = _config(args)
+    assert cfg.realism.office_scan_prob == 1.0 and cfg.realism.office_scan_text_px == (7.0, 11.0)
+    assert cfg.realism.dot_matrix_prob == 0.5
+    assert cfg.recognition.cut_prob == tuple(max(p, 0.85) for p in CUT_PROB)
+    assert cfg.recognition.loose_prob == pytest.approx(LOOSE_PROB * 0.15)
+    plain = _config(Namespace(out=tmp_path, workers=1, bg_dir=None, png=False))
+    assert plain.recognition.cut_prob == CUT_PROB and plain.realism.dot_matrix_prob == 0.0
 
 
 def test_wiki_word_counts_keep_article_words_only():

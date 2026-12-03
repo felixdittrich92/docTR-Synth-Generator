@@ -24,6 +24,7 @@ __all__ = [
     "native_digit_systems",
     "native_number_tokens",
     "numeric_tokens",
+    "field_tokens",
     "digit_filler",
     "combining_filler",
     "cycle_sample",
@@ -223,6 +224,88 @@ def numeric_tokens(
             out.append(t)
     rng.shuffle(out)
     return cycle_sample(out, n, rng) if out else []
+
+
+def _group(rng: random.Random, sep: str) -> str:
+    """An integer of 1-3 digits and 0-2 more groups of three, joined by the thousands separator ``sep``."""
+    head = str(rng.randint(1, 999))
+    return sep.join([head] + [f"{rng.randint(0, 999):03d}" for _ in range(rng.choice([0, 1, 1, 1, 2]))])
+
+
+def _price(rng: random.Random) -> str:
+    """A price as receipts print it: '25.000', '52,000', '1.234,56', '1,234.56', '12.50', '3,20', '4500'."""
+    kind = rng.random()
+    if kind < 0.5:  # thousands grouped, no decimals (IDR, KRW, VND, ... receipts)
+        return _group(rng, rng.choice(".,"))
+    if kind < 0.75:  # grouped with decimals: either convention
+        sep, dec = rng.choice([(".", ","), (",", ".")])
+        return f"{_group(rng, sep)}{dec}{rng.randint(0, 99):02d}"
+    if kind < 0.9:
+        return f"{rng.randint(0, 99)}{rng.choice('.,')}{rng.randint(0, 99):02d}"
+    return str(rng.randint(100, 99999))
+
+
+_FIELD_CAPS = "ABCDEFGHJKLMNPRSTUVWXYZ"  # no I / O: a lone one is the digit's twin
+
+
+def field_tokens(lang: str, words: list[str], n: int, charset: set[str], rng: random.Random) -> list[str]:
+    """``n`` tokens of receipts and forms: prices with thousands separators, unit prices ('@28,000', '2@'),
+    quantities, lone digits and capitals, codes ('PB1', '#123'), percentages and field labels ('NAME:', 'TOTAL',
+    'Date:') made from ``words``. Labels of form fields and receipt lines are mostly capitals: a model that
+    rarely sees short capital words on a blurry scan reads 'TO' as Cyrillic 'то'.
+    """
+    short = [w for w in words if len(w) <= 6] or words
+    currency = sorted(c for c in charset if unicodedata.category(c) == "Sc")
+    out: list[str] = []
+    for _ in range(max(0, n) * 4):
+        if len(out) >= n:
+            break
+        kind = rng.random()
+        if kind < 0.25:
+            t = _price(rng)
+            if rng.random() < 0.05:
+                t = "-" + t
+            elif currency and rng.random() < 0.1:
+                c = rng.choice(currency)
+                t = c + t if rng.random() < 0.6 else t + c
+        elif kind < 0.35:
+            t = rng.choice([
+                "@" + _price(rng),
+                "@" + str(rng.randint(10, 99999)),
+                f"{rng.randint(1, 20)}@",
+                f"{rng.randint(1, 9)}x@",
+            ])
+            t = "@" if rng.random() < 0.05 else t
+        elif kind < 0.43:
+            q = str(rng.randint(1, 20))
+            t = rng.choice([q, q, q + "x", q + "X", "x" + q, q + "pcs", "Qty", "QTY", "Qty:", "PCS", "pcs"])
+        elif kind < 0.5:
+            t = rng.choice("0123456789" + _FIELD_CAPS + "%#*+=/")
+        elif kind < 0.8:
+            if not words:
+                continue
+            w = rng.choice(short) if rng.random() < 0.6 else rng.choice(words)
+            t = upper(w, lang) + rng.choice(["", "", "", ":", ":", "."])
+        elif kind < 0.88:
+            if not words:
+                continue
+            t = capitalize(rng.choice(words), lang) + rng.choice([":", ":", ""])
+        elif kind < 0.95:
+            letters = "".join(rng.choice(_FIELD_CAPS) for _ in range(rng.randint(1, 3)))
+            digits = str(rng.randint(0, 9999))
+            t = rng.choice([
+                letters + digits,
+                letters + "-" + digits,
+                "#" + digits,
+                "No." + digits,
+                letters + digits[:1],
+            ])
+        else:
+            p = str(rng.randint(1, 50))
+            t = rng.choice([f"({p}%)", f"{p}%", f"-{p}%", f"{p},{rng.randint(0, 9)}%"])
+        if t and len(t) <= 24 and set(t) <= charset:
+            out.append(t)
+    return out
 
 
 def digit_filler(charset: set[str], missing: list[str], rng: random.Random, n_each: int) -> list[str]:

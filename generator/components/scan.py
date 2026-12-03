@@ -20,11 +20,11 @@ import io
 import random
 
 import numpy as np
-from PIL import Image, ImageFilter
+from PIL import Image, ImageDraw, ImageFilter
 
 from .config import GenerationConfig
 
-__all__ = ["apply_scan_tone", "office_scan", "stroke_ratio", "to_bitonal"]
+__all__ = ["apply_scan_tone", "dot_matrix", "office_scan", "stroke_ratio", "to_bitonal"]
 
 Polygon = list[list[float]]
 
@@ -113,6 +113,55 @@ def stroke_ratio(alpha: Image.Image, height: float) -> float:
         mask = mask.filter(ImageFilter.MinFilter(3))
         steps += 1
     return 2.0 * steps / height
+
+
+def dot_matrix(coverage: Image.Image, rows: tuple[float, float] = (8.0, 12.0)) -> Image.Image:
+    """``coverage`` (glyph coverage of a word) as an impact / dot-matrix printer prints it.
+
+    The ink is sampled on a grid of ``rows`` dot rows over the height of the word (a 9-pin head draws a capital
+    with 7), and every cell the glyph covers enough gets one round dot. Dots sit closer across than down, as
+    the head fires while it moves, and a worn ribbon prints some lighter. A stroke too thin to fill a cell would
+    vanish (and the label with it): such a word is returned as it was. ``coverage`` is an ``L`` mask or an
+    ``RGBA`` / ``LA`` glyph image (the ink in its alpha); the result has the same mode and size.
+    """
+    if coverage.mode in ("RGBA", "LA"):
+        dots = dot_matrix(coverage.getchannel("A"), rows)
+        result = coverage.copy()
+        result.putalpha(dots)
+        return result
+    a = np.asarray(coverage, dtype=np.float32) / 255.0
+    ink_rows = np.where(a.max(axis=1) > 0.25)[0]
+    ink_cols = np.where(a.max(axis=0) > 0.25)[0]
+    if len(ink_rows) < 8 or len(ink_cols) < 2:
+        return coverage
+    top, bottom, left, right = ink_rows[0], ink_rows[-1] + 1, ink_cols[0], ink_cols[-1] + 1
+    pitch_y = (bottom - top) / random.uniform(*rows)
+    pitch_x = pitch_y * random.uniform(0.6, 1.0)
+    if pitch_y < 2.5:  # too small to be dotted
+        return coverage
+    radius = pitch_y * random.uniform(0.38, 0.55)
+    on = random.uniform(0.3, 0.5)
+    worn = random.random() < 0.3
+    out = Image.new("L", coverage.size, 0)
+    draw = ImageDraw.Draw(out)
+    y = top + pitch_y / 2
+    while y < bottom:
+        y0, y1 = int(y - pitch_y / 2), max(int(y - pitch_y / 2) + 1, int(y + pitch_y / 2))
+        x = left + pitch_x / 2
+        while x < right:
+            x0, x1 = int(x - pitch_x / 2), max(int(x - pitch_x / 2) + 1, int(x + pitch_x / 2))
+            if a[y0:y1, x0:x1].mean() >= on:
+                tone = int(255 * random.uniform(0.55, 1.0)) if worn else 255
+                draw.ellipse((x - radius, y - radius, x + radius, y + radius), fill=tone)
+            x += pitch_x
+        y += pitch_y
+    # every part of the glyph must lie next to a dot
+    reach = 2 * int(np.ceil(max(pitch_x, pitch_y))) + 1
+    near = np.asarray(out.filter(ImageFilter.MaxFilter(reach))) > 0
+    core = a > 0.5
+    if not core.any() or (near & core).sum() < 0.98 * core.sum():
+        return coverage
+    return out
 
 
 def office_scan(

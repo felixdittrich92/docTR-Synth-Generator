@@ -544,3 +544,19 @@ def test_lowercase_drawn_as_capitals_is_not_inked(tmp_path):
         chars = set(_scan_one(caps_only)["chars"])
         assert "A" in chars and "a" not in chars and not any(c.islower() for c in chars)
         assert {"a", "A"} <= set(_scan_one(ordinary)["chars"])
+
+
+def test_languages_of_other_ocr_engines_are_registered():
+    # Languages of Tesseract / EasyOCR / PaddleOCR written with letters the multilingual vocab already has: each has
+    # its own vocab key, a word source and no character outside the multilingual vocab
+    from generator.recipes.corpus import LEIPZIG, WIKIPEDIA
+    from generator.recipes.languages import LANGUAGES, lang_chars
+
+    new = "la oc br fo rm ht co ceb to kmr tyv xal bua sa pi mai bho mag anp new gom as yi ti dz".split()
+    multilingual = set(VOCABS["multilingual"])
+    for lang in new:
+        assert lang in PRESETS["multilingual"]
+        assert LANGUAGES[lang][0] in VOCABS
+        assert lang in LEIPZIG or lang in WIKIPEDIA, lang
+        assert set(lang_chars(lang)) <= multilingual, lang
+    assert primary_script("dz") == "TIBETAN" and primary_script("as") == "BENGALI" and primary_script("yi") == "HEBREW"

@@ -51,6 +51,13 @@ LEIPZIG = {
     "bo": "bod_community_2017", "dv": "div_wikipedia_2021_30K", "kab": "kab_community_2017",
     "ee": "ewe_community_2017", "ln": "lin_community_2017", "wo": "wol_community_2017",
     "bm": "bam_community_2017", "ff": "ful_community_2017", "ig": "ibo_community_2017",
+    # languages of Tesseract / EasyOCR / PaddleOCR written with letters of the other vocabs (2026-12)
+    "la": "lat_wikipedia_2021_100K", "oc": "oci_wikipedia_2021_100K", "br": "bre_wikipedia_2021_100K",
+    "fo": "fao_wikipedia_2021_30K", "rm": "roh_wikipedia_2021_30K", "ht": "hat_wikipedia_2021_30K",
+    "co": "cos_wikipedia_2021_10K", "ceb": "ceb_wikipedia_2021_100K", "sa": "san_wikipedia_2021_100K",
+    "mai": "mai_wikipedia_2021_10K", "new": "new_wikipedia_2021_30K", "gom": "gom_wikipedia_2021_10K",
+    "as": "asm_wikipedia_2021_100K", "yi": "yid_wikipedia_2021_30K", "ti": "tir_community_2017",
+    "tyv": "tyv_wikipedia_2021_10K",
 }  # fmt: skip
 # Words seen fewer times in the Leipzig sentences are mostly names, typos and foreign words.
 LEIPZIG_MIN_FREQ = 3
@@ -60,13 +67,16 @@ WIKIPEDIA = {
     "ak": "twwiki", "syr": "arcwiki", "nqo": "nqowiki", "chr": "chrwiki", "iu": "iuwiki", "sat": "satwiki",
     "mni-Mtei": "mniwiki", "zgh": "zghwiki", "bo": "bowiki", "dv": "dvwiki", "ee": "eewiki", "ln": "lnwiki",
     "wo": "wowiki", "bm": "bmwiki", "ff": "ffwiki", "ig": "igwiki", "kab": "kabwiki",
+    "to": "towiki", "kmr": "kuwiki", "pi": "piwiki", "bho": "bhwiki", "mag": "magwiki", "anp": "anpwiki",
+    "dz": "dzwiki", "xal": "xalwiki", "bua": "bxrwiki", "ti": "tiwiki", "co": "cowiki", "mai": "maiwiki",
+    "gom": "gomwiki", "tyv": "tyvwiki",
 }  # fmt: skip
 _WIKI_DUMP = "https://dumps.wikimedia.org/{0}/latest/{0}-latest-pages-articles.xml.bz2"
 # Small wikis repeat few words: a word must appear this often in the articles.
 WIKI_MIN_FREQ = 2
 
 # Which list to download for a language code.
-SOURCE = {"sr-Latn": "sr", "sr-Cyrl": "sr", "zh": "zh_cn"}
+SOURCE = {"sr-Latn": "sr", "sr-Cyrl": "sr", "zh": "zh_cn", "kmr": "ku"}
 # hermitdave's lists for these are mis-decoded (e.g. Cyrillic read as Georgian).
 SECONDARY_ONLY = {"ka", "si"}
 # Beyond the first 50k entries of a "full" list, keep only words seen this often: the
@@ -512,8 +522,8 @@ class Corpus:
             return syllable_words(LANGUAGES[lang][0], 8000, rng, syllables=(2, 7))
         if lang == "zh-Latn":
             return list(dict.fromkeys(pinyin_words(20000, rng)))
-        if lang == "bo":  # phrases without spaces: syllables, joined again later like Thai words
-            return tibetan_syllables(self._source("bo"))
+        if lang in ("bo", "dz"):  # phrases without spaces: syllables, joined again later like Thai words
+            return tibetan_syllables(self._source(lang))
 
         words = self._source(lang)
         if any(c in _PREBASE_MATRAS for c in VOCABS[LANGUAGES[lang][0]]):

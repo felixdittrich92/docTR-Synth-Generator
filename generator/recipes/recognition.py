@@ -182,7 +182,7 @@ PUNCT_ALONE_SHARE = 0.02
 _PUNCT_ALONE = set(":-/&%#*+=.,;!?•") | set("।。、،؟؛։።")
 PUNCT_PROB = 0.12  # word crops from real pages carry attached punctuation
 # Word-length tokens for scripts written without spaces: what a detector hands the recogniser.
-JOIN_MAX = {"th": 3, "lo": 3, "km": 3, "my": 3, "ja": 3, "zh": 3, "bo": 3}
+JOIN_MAX = {"th": 3, "lo": 3, "km": 3, "my": 3, "ja": 3, "zh": 3, "bo": 3, "dz": 3}
 
 
 # =============================================================================
@@ -405,6 +405,8 @@ def prepare(args) -> None:
         freq_words["train"][lang] = [w for w in ranked[lang] if w.casefold() not in held_out]
 
     weights = group_weights({k: len(v) for k, v in train_words.items() if v})
+    if getattr(args, "equal_languages", False):  # a shard of new languages: the same number of samples for each
+        weights = {k: 1 / len(weights) for k in weights}
     n_num_train, n_num_val = round(args.num_train * NUMERIC_RATIO), round(args.num_val * NUMERIC_RATIO)
     q_train = quotas(weights, args.num_train - n_num_train)
     q_val = quotas(weights, args.num_val - n_num_val)
@@ -939,6 +941,11 @@ def main(argv: list[str] | None = None) -> None:
         default=0.0,
         help="share of each language's samples that are receipt / form tokens (prices, '@28,000', quantities, "
         "codes, lone characters, capital field labels)",
+    )
+    p.add_argument(
+        "--equal-languages",
+        action="store_true",
+        help="the same number of samples per language instead of the script family shares (a shard of new languages)",
     )
     p.add_argument("--samples", type=int, default=6, help="preview: crops per script")
     args = p.parse_args(argv)

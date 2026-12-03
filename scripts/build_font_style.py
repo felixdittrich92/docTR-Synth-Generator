@@ -35,7 +35,7 @@ from generator.recipes import font_style
 
 TOTAL = 300_000
 VAL_SHARE = 0.05
-LANGUAGES = "all"  # 117 languages, CJK included
+LANGUAGES = "all"  # 142 languages, CJK included
 
 
 def _step(step: str, out: Path, extra: list[str]) -> None:

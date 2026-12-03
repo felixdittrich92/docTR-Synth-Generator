@@ -111,7 +111,9 @@ PUNCT_VARIANT_PROB = 0.18
 NUMERIC_SHARE = 0.08  # share of page candidates that are numbers/dates/prices
 MIX_PROB, MIX_SHARE = 0.3, 0.15  # non-Latin pages: 30% carry ~15% English tokens
 COVERAGE_MIN = 3  # every drawable vocab char appears >= N times in its language pool
-NO_SPACE = {"th": (2, 4), "lo": (2, 4), "km": (2, 4), "my": (2, 4), "ja": (2, 5), "zh": (2, 5), "bo": (2, 5)}
+NO_SPACE = {
+    "th": (2, 4), "lo": (2, 4), "km": (2, 4), "my": (2, 4), "ja": (2, 5), "zh": (2, 5), "bo": (2, 5), "dz": (2, 5),
+}  # fmt: skip
 
 # Page share per writing system; split inside the family by LANG_MULT (default 1).
 GROUP_SHARE = {

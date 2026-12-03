@@ -38,6 +38,9 @@ _LATIN = {
     "sk": "slovak", "sl": "slovene", "so": "somali", "es": "spanish", "sw": "swahili",
     "sv": "swedish", "tl": "tagalog", "tr": "turkish", "uz": "uzbek_latin", "vi": "vietnamese",
     "cy": "welsh", "yo": "yoruba", "zu": "zulu",
+    # letters of the vocabs above only (2026-12: the languages of Tesseract / EasyOCR / PaddleOCR we did not train)
+    "la": "latin_language", "oc": "occitan", "br": "breton", "fo": "faroese", "rm": "romansh",
+    "ht": "haitian_creole", "co": "corsican", "ceb": "cebuano", "to": "tongan", "kmr": "kurmanji",
 }  # fmt: skip
 # Latin-script languages added with the IPA letters of Africa and the tone marks of pinyin: not in ``european``
 _LATIN_AFRICA_PINYIN = {
@@ -48,6 +51,7 @@ _CYRILLIC = {
     "ru": "russian", "be": "belarusian", "uk": "ukrainian", "tt": "tatar", "tg": "tajik",
     "kk": "kazakh", "ky": "kyrgyz", "bg": "bulgarian", "mk": "macedonian", "mn": "mongolian",
     "sah": "yakut", "sr-Cyrl": "serbian_cyrillic", "uz-Cyrl": "uzbek_cyrillic",
+    "tyv": "tuvan", "xal": "kalmyk", "bua": "buryat",
 }  # fmt: skip
 _ARABIC = {
     "ar": "arabic",
@@ -60,17 +64,22 @@ _ARABIC = {
 }
 _INDIC = {
     "gu": "gujarati", "bn": "bengali", "ta": "tamil", "te": "telugu", "kn": "kannada",
-    "si": "sinhala", "ml": "malayalam", "pa": "punjabi", "or": "odia",
+    "si": "sinhala", "ml": "malayalam", "pa": "punjabi", "or": "odia", "as": "assamese",
+}  # fmt: skip
+# Devanagari languages beyond Hindi / Marathi / Nepali (same letters, own words)
+_DEVANAGARI = {
+    "sa": "sanskrit", "pi": "pali", "mai": "maithili", "bho": "bhojpuri", "mag": "magahi", "anp": "angika",
+    "new": "newari", "gom": "konkani",
 }  # fmt: skip
 _SEA = {"km": "khmer", "th": "thai", "lo": "lao", "my": "burmese", "jv": "javanese", "su": "sudanese"}
 # Scripts of a single (smaller) language each: one family with a small share of its own.
 _MINOR = {
     "bo": "tibetan", "dv": "dhivehi", "syr": "syriac", "nqo": "nko", "chr": "cherokee", "iu": "inuktitut",
-    "sat": "santali", "mni-Mtei": "meitei", "zgh": "tamazight",
+    "sat": "santali", "mni-Mtei": "meitei", "zgh": "tamazight", "dz": "dzongkha",
 }  # fmt: skip
 
 # code -> (docTR vocab key, script family). Every language vocab in vocabs.py is here
-# except "sanskrit"/"devanagari" (same letters as "hindi") and the combined keys.
+# except "devanagari" (the letters of "hindi") and the combined keys.
 LANGUAGES: dict[str, tuple[str, str]] = {
     **{c: (k, "latin") for c, k in _LATIN.items()},
     **{c: (k, "latin") for c, k in _LATIN_AFRICA_PINYIN.items()},
@@ -78,15 +87,18 @@ LANGUAGES: dict[str, tuple[str, str]] = {
     "el": ("greek", "greek"),
     "grc": ("greek_extended", "greek"),
     "he": ("hebrew", "hebrew"),
+    "yi": ("yiddish", "hebrew"),
     **{c: (k, "arabic") for c, k in _ARABIC.items()},
     "hi": ("hindi", "devanagari"),
     "mr": ("marathi", "devanagari"),
     "ne": ("nepali", "devanagari"),
+    **{c: (k, "devanagari") for c, k in _DEVANAGARI.items()},
     **{c: (k, "indic") for c, k in _INDIC.items()},
     **{c: (k, "sea") for c, k in _SEA.items()},
     "hy": ("armenian", "hy_ka_am"),
     "ka": ("georgian", "hy_ka_am"),
     "am": ("ethiopic", "hy_ka_am"),
+    "ti": ("tigrinya", "hy_ka_am"),
     **{c: (k, "minor") for c, k in _MINOR.items()},
     "ja": ("japanese", "cjk"),
     "ko": ("korean", "cjk"),

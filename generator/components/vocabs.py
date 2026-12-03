@@ -497,6 +497,27 @@ VOCABS["yoruba"] = (
 
 VOCABS["zulu"] = VOCABS["english"]
 
+# Latin (the language): macrons of dictionaries and school texts, ligatures and diaeresis of older prints
+VOCABS["latin_language"] = VOCABS["english"] + "āēīōūĀĒĪŌŪ" + "æœÆŒ" + "ëË"
+
+VOCABS["occitan"] = VOCABS["english"] + "àáèéíòóúçïüÀÁÈÉÍÒÓÚÇÏÜ" + "·"
+
+VOCABS["breton"] = VOCABS["english"] + "âêîôûùüñÂÊÎÔÛÙÜÑ"
+
+VOCABS["faroese"] = VOCABS["english"] + "áíóúýæøðÁÍÓÚÝÆØÐ"
+
+VOCABS["romansh"] = VOCABS["english"] + "àèéìòùäöüÀÈÉÌÒÙÄÖÜ"
+
+VOCABS["haitian_creole"] = VOCABS["english"] + "àèòÀÈÒ"
+
+VOCABS["corsican"] = VOCABS["english"] + "àèìòùÀÈÌÒÙ" + "ïüÏÜ"
+
+VOCABS["cebuano"] = VOCABS["english"] + "ñÑ" + "₱"
+
+VOCABS["tongan"] = VOCABS["english"] + "āēīōūĀĒĪŌŪ" + "ʻ"  # macrons (toloi) and the glottal stop (fakauʻa)
+
+VOCABS["kurmanji"] = VOCABS["english"] + "çêîşûÇÊÎŞÛ"
+
 # African languages written with letters of the IPA (open e and o, eng, ...) and tone marks
 VOCABS["akan"] = re.sub(r"[CcJjQqVvXxZz]", "", VOCABS["english"]) + "ɛɔƐƆ"
 
@@ -601,6 +622,39 @@ VOCABS["yakut"] = (
     + "₽"
 )
 
+VOCABS["tuvan"] = (
+    _BASE_VOCABS["generic_cyrillic_letters"]
+    + _BASE_VOCABS["russian_cyrillic_letters"]
+    + _BASE_VOCABS["russian_signs"]
+    + _BASE_VOCABS["digits"]
+    + _BASE_VOCABS["punctuation"]
+    + _BASE_VOCABS["currency"]
+    + "ҢңӨөҮү"
+    + "₽"
+)
+
+VOCABS["kalmyk"] = (
+    _BASE_VOCABS["generic_cyrillic_letters"]
+    + _BASE_VOCABS["russian_cyrillic_letters"]
+    + _BASE_VOCABS["russian_signs"]
+    + _BASE_VOCABS["digits"]
+    + _BASE_VOCABS["punctuation"]
+    + _BASE_VOCABS["currency"]
+    + "ӘәҖҗҢңӨөҮүҺһ"
+    + "₽"
+)
+
+VOCABS["buryat"] = (
+    _BASE_VOCABS["generic_cyrillic_letters"]
+    + _BASE_VOCABS["russian_cyrillic_letters"]
+    + _BASE_VOCABS["russian_signs"]
+    + _BASE_VOCABS["digits"]
+    + _BASE_VOCABS["punctuation"]
+    + _BASE_VOCABS["currency"]
+    + "ӨөҮүҺһ"
+    + "₽"
+)
+
 VOCABS["serbian_cyrillic"] = (
     "абвгдежзиклмнопрстуфхцчшАБВГДЕЖЗИКЛМНОПРСТУФХЦЧШ"  # limited cyrillic
     + "јЈЂђЉљЊњЋћЏџ"
@@ -656,6 +710,8 @@ VOCABS["hebrew"] = (
     + "₪"
 )
 
+VOCABS["yiddish"] = VOCABS["hebrew"]  # װ ױ ײ and the pointing (אַ אָ פֿ) are part of the Hebrew vocab
+
 # Arabic
 VOCABS["arabic"] = (
     _BASE_VOCABS["digits"]
@@ -706,6 +762,20 @@ VOCABS["marathi"] = VOCABS["devanagari"]
 
 VOCABS["nepali"] = VOCABS["devanagari"]
 
+VOCABS["pali"] = VOCABS["devanagari"]
+
+VOCABS["maithili"] = VOCABS["devanagari"]
+
+VOCABS["bhojpuri"] = VOCABS["devanagari"]
+
+VOCABS["magahi"] = VOCABS["devanagari"]
+
+VOCABS["angika"] = VOCABS["devanagari"]
+
+VOCABS["newari"] = VOCABS["devanagari"]
+
+VOCABS["konkani"] = VOCABS["devanagari"]
+
 # Gujarati
 VOCABS["gujarati"] = (
     _BASE_VOCABS["digits"]  # Western digits are the norm in modern Gujarati text
@@ -733,6 +803,8 @@ VOCABS["bengali"] = (
     + _BASE_VOCABS["bengali_signs"]
     + "৳₹"  # currency
 )
+
+VOCABS["assamese"] = VOCABS["bengali"]  # ৰ and ৱ are part of the Bengali vocab
 
 # Brahmic scripts
 VOCABS["tamil"] = (
@@ -945,6 +1017,8 @@ VOCABS["ethiopic"] = (
     + _BASE_VOCABS["punctuation"]
     + _BASE_VOCABS["currency"]
 )
+
+VOCABS["tigrinya"] = VOCABS["ethiopic"]
 
 # East Asian
 VOCABS["japanese"] = (
@@ -1280,6 +1354,8 @@ VOCABS["tibetan"] = (
     + _BASE_VOCABS["tibetan_punctuation"]
     + _BASE_VOCABS["punctuation"]
 )
+
+VOCABS["dzongkha"] = VOCABS["tibetan"]
 
 # Dhivehi (Thaana script, written right to left)
 VOCABS["dhivehi"] = (

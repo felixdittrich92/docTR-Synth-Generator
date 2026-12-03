@@ -445,3 +445,62 @@ def test_new_languages_and_lookalikes():
     # words made only of letters that look Latin are not labelled in the other script
     assert is_ambiguous("ⵏ", "TIFINAGH") and is_ambiguous("ᎠᏓ", "CHEROKEE") and is_ambiguous("ᐯᑌ", "CANADIAN")
     assert not is_ambiguous("ⵜⴰⵎⴰⵣⵉⵖⵜ", "TIFINAGH") and not is_ambiguous("ᏣᎳᎩ", "CHEROKEE")
+
+
+def _letter_font(path, small_caps):
+    """Latin letters a-t, every capital a box with a hole in one of four places (neighbours differ); the lowercase is
+    a smaller copy of its capital (``small_caps``) or carries the hole of another letter (an ordinary face)."""
+    from fontTools.fontBuilder import FontBuilder
+    from fontTools.pens.ttGlyphPen import TTGlyphPen
+
+    holes = [(60, 380), (330, 380), (60, 60), (330, 60)]  # hole corners (x, y), 210 x 260 units each
+
+    def shape(k, scale=1.0):
+        pen = TTGlyphPen(None)
+        s = lambda v: round(v * scale)  # noqa: E731
+        pen.moveTo((0, 0))
+        pen.lineTo((0, s(700)))
+        pen.lineTo((s(600), s(700)))
+        pen.lineTo((s(600), 0))
+        pen.closePath()
+        x, y = holes[k % 4]
+        pen.moveTo((s(x), s(y)))
+        pen.lineTo((s(x + 210), s(y)))
+        pen.lineTo((s(x + 210), s(y + 260)))
+        pen.lineTo((s(x), s(y + 260)))
+        pen.closePath()
+        return pen.glyph()
+
+    caps = "ABCDEFGHIJKLMNOPQRST"
+    glyphs, cmap = {".notdef": shape(0)}, {}
+    for k, cap in enumerate(caps):
+        glyphs[f"u{k}"] = shape(k)
+        glyphs[f"l{k}"] = shape(k, 0.75) if small_caps else shape(k + 2, 0.75)
+        cmap[ord(cap)], cmap[ord(cap.lower())] = f"u{k}", f"l{k}"
+    fb = FontBuilder(1024, isTTF=True)
+    fb.setupGlyphOrder(list(glyphs))
+    fb.setupGlyf(glyphs)
+    fb.setupCharacterMap(cmap)
+    fb.setupHorizontalMetrics(dict.fromkeys(glyphs, (640, 0)))
+    fb.setupHorizontalHeader(ascent=800, descent=-200)
+    fb.setupNameTable({"familyName": "Letters", "styleName": "Regular"})
+    fb.setupOS2()
+    fb.setupPost()
+    fb.save(str(path))
+
+
+def test_lowercase_drawn_as_capitals_is_not_inked(tmp_path):
+    from generator.recipes.fonts import _scan_one, caps_only_scripts
+
+    caps_only, ordinary, boxes = tmp_path / "caps.ttf", tmp_path / "ordinary.ttf", tmp_path / "boxes.ttf"
+    _letter_font(caps_only, small_caps=True)
+    _letter_font(ordinary, small_caps=False)
+    build_font(str(boxes), "abdeghnqrtABDEGHNQRT")  # every letter the same box: a placeholder, not a caps-only face
+    letters = set("abcdefghijklmnopqrstABCDEFGHIJKLMNOPQRST")
+    assert caps_only_scripts(caps_only, letters) == {"LATIN"}
+    assert caps_only_scripts(ordinary, letters) == set()
+    assert caps_only_scripts(boxes, letters) == set()
+    if HAS_HARFBUZZ:  # the scan drops the lowercase letters of a caps-only face, keeps its capitals
+        chars = set(_scan_one(caps_only)["chars"])
+        assert "A" in chars and "a" not in chars and not any(c.islower() for c in chars)
+        assert {"a", "A"} <= set(_scan_one(ordinary)["chars"])

@@ -162,6 +162,9 @@ generator/version.py
 /european_rec/
 /multilingual_rec/
 /multilingual_det/
+/multilingual_rec_v*/
+/rtl_boost_*/
+/v9_*/
 /font_style/
 /_legacy_scripts/
 

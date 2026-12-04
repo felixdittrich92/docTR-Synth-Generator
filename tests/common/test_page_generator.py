@@ -3,7 +3,7 @@ from collections import Counter
 
 import numpy as np
 import pytest
-from PIL import Image
+from PIL import Image, ImageFilter
 
 from generator.components import DetectionTask, GenerationConfig, PageGenerator
 from generator.components.legibility import DegradationBudget
@@ -596,6 +596,84 @@ def test_budget_tightens_degradations_for_small_text():
     assert small.max_motion_length < large.max_motion_length
     assert small.min_jpeg_quality > large.min_jpeg_quality
     assert small.max_noise_std < large.max_noise_std
+
+
+def test_glyph_survival():
+    from PIL import Image
+
+    from generator.components.legibility import glyph_survival
+
+    alpha = np.zeros((32, 96), np.uint8)
+    alpha[8:24, 10:86] = 255  # a solid 16px "glyph"
+    crisp = Image.fromarray(np.where(alpha > 0, 20, 235).astype(np.uint8)).convert("RGB")
+    assert glyph_survival(crisp, Image.fromarray(alpha)) > 0.95
+    # thresholding that broke the strokes into dots: 60% of the core turned paper
+    rng = np.random.default_rng(0)
+    dotted = np.where((alpha > 0) & (rng.random(alpha.shape) > 0.6), 20, 235).astype(np.uint8)
+    assert glyph_survival(Image.fromarray(dotted).convert("RGB"), Image.fromarray(alpha)) < 0.7
+    # light text on dark paper is ink too
+    inverted = Image.fromarray(np.where(alpha > 0, 235, 20).astype(np.uint8)).convert("RGB")
+    assert glyph_survival(inverted, Image.fromarray(alpha)) > 0.95
+    # one single grey level: the word vanished completely (no threshold exists)
+    flat = Image.fromarray(np.full(alpha.shape, 128, np.uint8)).convert("RGB")
+    assert glyph_survival(flat, Image.fromarray(alpha)) == 0.0
+    assert DegradationBudget.for_text_height(12).max_blur_radius == 0.5  # 12 / 24 below 20 px
+
+
+def test_office_scan():
+    from PIL import Image
+
+    from generator.components.scan import office_scan, stroke_ratio
+
+    alpha = np.zeros((60, 240), np.uint8)
+    for x in range(20, 220, 24):  # vertical strokes 4 px wide, 40 px high
+        alpha[10:50, x : x + 4] = 255
+    assert 0.08 < stroke_ratio(Image.fromarray(alpha), 40) < 0.12  # 4 px strokes on 40 px text
+    image, small = office_scan(Image.fromarray(alpha), (8.0, 12.0))
+    # shrunk until the letters are 8-12 px (11 px at least for heavy strokes), coverage kept aligned
+    assert image.size == small.size and 10 <= image.size[1] <= 20
+    lum = np.asarray(image.convert("L"), dtype=np.float32)
+    assert lum.min() < 90 and lum.max() > 180  # levelled like a scanner: dark ink, light paper
+    thin = np.zeros((60, 240), np.uint8)
+    thin[10:50, 20:22] = 255
+    assert stroke_ratio(Image.fromarray(thin), 40) < 0.08
+
+
+def test_dot_matrix():
+    from PIL import Image
+
+    from generator.components.scan import dot_matrix
+
+    def bumps(ink: np.ndarray) -> int:
+        """Changes of the left edge of the first stroke down its height: 0 for a straight stroke."""
+        left = [int(np.argmax(row[:40])) for row in ink[12:48] if row[:40].any()]
+        return sum(a != b for a, b in zip(left, left[1:]))
+
+    alpha = np.zeros((60, 240), np.uint8)
+    for x in range(20, 220, 24):  # vertical strokes 6 px wide, 40 px high
+        alpha[10:50, x : x + 6] = 255
+    for seed in range(5):
+        random.seed(seed)
+        dots = np.asarray(dot_matrix(Image.fromarray(alpha)))
+        assert dots.shape == alpha.shape and not np.array_equal(dots, alpha)
+        # every stroke is printed as a column of round dots: a bumpy edge, ink only on and around the stroke
+        assert bumps(dots > 0) >= 6 and bumps(alpha > 0) == 0
+        near = np.asarray(Image.fromarray(alpha).filter(ImageFilter.MaxFilter(13))) > 0  # a dot cell off the edge
+        assert near[dots > 0].all()
+        assert all(dots[10:50, x : x + 6].any() for x in range(20, 220, 24))
+    # RGBA glyph images keep their colour, the ink (alpha) is dotted
+    rgba = Image.new("RGBA", (240, 60), (0, 0, 0, 0))
+    rgba.putalpha(Image.fromarray(alpha))
+    out = dot_matrix(rgba)
+    assert out.mode == "RGBA" and bumps(np.asarray(out.getchannel("A")) > 0) >= 6
+    # a hairline thinner than a dot cell would vanish: the word stays as it was
+    thin = np.zeros((60, 240), np.uint8)
+    thin[10:50, 20:220:24] = 255
+    assert np.array_equal(np.asarray(dot_matrix(Image.fromarray(thin))), thin)
+    # too small to be dotted
+    small = np.zeros((12, 60), np.uint8)
+    small[2:10, 5:55:6] = 255
+    assert np.array_equal(np.asarray(dot_matrix(Image.fromarray(small))), small)
 
 
 def test_budget_clamps_the_final_blur_range(tiny_font_dir):

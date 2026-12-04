@@ -15,8 +15,8 @@ from .background_manager import BackgroundManager
 from .config import GenerationConfig
 from .font_selector import FontSelector
 from .font_styles import StyleSpec, color_name, hand_warp, paint_highlight
-from .legibility import DegradationBudget, local_ink_contrast
-from .scan import apply_scan_tone
+from .legibility import DegradationBudget, glyph_survival, local_ink_contrast
+from .scan import apply_scan_tone, dot_matrix, office_scan
 from .text_renderer import TextRenderer, TextStyle
 from .text_styling import (
     apply_final_degradations,
@@ -141,7 +141,8 @@ class TextImageGenerator:
         # word makes a label the image no longer supports. A second round re-rolls
         # size and weight too, since a hairline at 12px may never clear the bar.
         min_contrast = self.config.realism.min_local_contrast
-        for _ in range(2 if min_contrast > 0 else 1):
+        min_survival = self.config.realism.min_glyph_survival
+        for _ in range(2 if min_contrast > 0 or min_survival > 0 else 1):
             font_size, bold_width, outline_width = self.text_renderer.sample_style()
             if spec is not None:  # the face's own weight is the label: no stroke tricks
                 bold_width = outline_width = 0
@@ -162,12 +163,31 @@ class TextImageGenerator:
             if coverage is None:
                 continue
             strength = spec.hand if spec is not None else hand
+            dotted = False
             if strength > 0:
                 coverage = hand_warp(coverage, strength, np.random.default_rng(random.getrandbits(32)))
+            elif spec is None and outline_width == 0 and random.random() < self.config.realism.dot_matrix_prob:
+                coverage, dotted = dot_matrix(coverage), True
             for _ in range(max(1, self.config.core.max_attempts)):
                 image, alpha = self._compose(text, font_path, font_size, coverage, outline_width, bold_width, spec)
-                if min_contrast <= 0 or local_ink_contrast(image, alpha) >= min_contrast:
-                    return image, (self._measure_ink(image, alpha, self._last_ink) if spec is not None else {})
+                readable = min_contrast <= 0 or local_ink_contrast(image, alpha) >= min_contrast
+                # (an outlined word's fill is a second tone: legitimately on the paper side of the threshold)
+                survives = min_survival <= 0 or outline_width > 0 or glyph_survival(image, alpha) >= min_survival
+                if not (readable and survives):
+                    continue
+                realism = self.config.realism
+                # (dots shrunk to a few pixels merge into a smudge: a printed dot-matrix word is never scanned small)
+                if spec is None and outline_width == 0 and not dotted and random.random() < realism.office_scan_prob:
+                    # a low-resolution office scan of the word, judged again at the size it is delivered in; a lone
+                    # character or two keep 9 px at least (a crossbar or a tail is all that tells them apart)
+                    lo, hi = realism.office_scan_text_px
+                    px = (max(lo, 9.0), max(hi, 11.0)) if len(text) <= 2 else (lo, hi)
+                    image, alpha = office_scan(alpha, px, bold=bold_width > 0)
+                    if (min_contrast > 0 and local_ink_contrast(image, alpha) < min_contrast) or (
+                        min_survival > 0 and glyph_survival(image, alpha) < min_survival
+                    ):
+                        continue
+                return image, (self._measure_ink(image, alpha, self._last_ink) if spec is not None else {})
         return None
 
     @staticmethod
@@ -190,12 +210,24 @@ class TextImageGenerator:
         return {"color": color_name(ink, bg)}
 
     def _margins(self, text_height: int) -> tuple[int, int, int, int]:
-        """Extra (left, top, right, bottom) margin, like an expanded detector box."""
+        """Extra (left, top, right, bottom) margin, like an expanded detector box.
+
+        A negative margin is a box without the padding: right on the ink, or past it into the ink if ``cut_range``
+        allows (off by default - a box cutting into a word is a detection error). A loose box (``loose_prob``)
+        draws every side from ``loose_range`` on its own.
+        """
         rec = self.config.recognition
-        if random.random() >= rec.margin_prob:
-            return 0, 0, 0, 0
-        lo, hi = rec.margin_range
-        return tuple(int(round(text_height * random.uniform(lo, hi))) for _ in range(4))  # type: ignore[return-value]
+        if rec.loose_prob > 0 and random.random() < rec.loose_prob:
+            lo, hi = rec.loose_range
+            return tuple(int(round(text_height * random.uniform(lo, hi))) for _ in range(4))  # type: ignore[return-value]
+        margins = [0, 0, 0, 0]
+        if random.random() < rec.margin_prob:
+            lo, hi = rec.margin_range
+            margins = [int(round(text_height * random.uniform(lo, hi) * scale)) for scale in rec.margin_scale]
+        for side, (prob, depth) in enumerate(zip(rec.cut_prob, rec.cut_range)):
+            if prob > 0 and random.random() < prob:
+                margins[side] = -(rec.padding + int(round(text_height * random.uniform(0, depth))))
+        return tuple(margins)  # type: ignore[return-value]
 
     def _context(
         self,
@@ -222,7 +254,8 @@ class TextImageGenerator:
         the word - never one below, where it would read as an underline.
         """
         width, height = size
-        x0, y0, x1, y1 = box
+        # the part of the word inside the crop (a box that cuts into the ink leaves some of it outside)
+        x0, y0, x1, y1 = max(0, box[0]), max(0, box[1]), min(width, box[2]), min(height, box[3])
         layer = Image.new("RGBA", size, (0, 0, 0, 0))
         placed = False
         if cells and random.random() < 0.5:

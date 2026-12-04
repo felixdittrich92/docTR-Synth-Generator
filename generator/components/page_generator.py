@@ -2176,6 +2176,8 @@ class PageGenerator:
                 or 0x0600 <= cp <= 0x06FF  # Arabic
                 or 0x0700 <= cp <= 0x074F  # Syriac
                 or 0x0750 <= cp <= 0x077F  # Arabic Supplement
+                or 0x0780 <= cp <= 0x07BF  # Thaana
+                or 0x07C0 <= cp <= 0x07FF  # N'Ko
                 or 0x08A0 <= cp <= 0x08FF  # Arabic Extended-A
                 or 0xFB1D <= cp <= 0xFEFC  # Hebrew/Arabic presentation forms
             )

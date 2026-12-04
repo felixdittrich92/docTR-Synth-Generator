@@ -13,6 +13,9 @@ Every font is scanned once with HarfBuzz:
 * **complex scripts it can shape** - Arabic, Indic and South-East Asian scripts
   need the font's GSUB rules; without them letters come out unjoined and
   conjuncts as bare halants.
+* **lowercase drawn as capitals** - all-caps display and marker faces (Koulen,
+  Permanent Marker) draw 'a' as 'A'. Their Latin / Cyrillic / Greek lowercase
+  letters do not count as inked, so a lowercase label is never shown in capitals.
 
 A font *serves* a language when it inks every letter, mark and digit of that
 language's own script (plus the shaping rules, for complex scripts). Rendering
@@ -30,6 +33,8 @@ import urllib.parse
 import zipfile
 from collections import Counter
 from pathlib import Path
+
+import numpy as np
 
 from ..components.font_downloader import FontDownloader
 from ..components.font_selector import FontSelector
@@ -50,6 +55,7 @@ __all__ = [
     "assign_fonts",
     "write_font_dir",
     "ManifestFontSelector",
+    "ReferenceShaper",
     "require_harfbuzz",
 ]
 
@@ -148,6 +154,21 @@ EXTRA_FONTS = [
     "notoserifgeorgian/NotoSerifGeorgian[wdth,wght].ttf",
     "notosansethiopic/NotoSansEthiopic[wdth,wght].ttf",
     "notoserifethiopic/NotoSerifEthiopic[wdth,wght].ttf", "abyssinicasil/AbyssinicaSIL-Regular.ttf",
+    # Tibetan, Thaana, Syriac, N'Ko, Cherokee, Canadian syllabics, Ol Chiki, Meetei Mayek, Tifinagh
+    "jomolhari/Jomolhari-Regular.ttf", "notoseriftibetan/NotoSerifTibetan[wght].ttf",
+    "notosansthaana/NotoSansThaana[wght].ttf",
+    "notosanssyriac/NotoSansSyriac[wght].ttf", "notosanssyriaceastern/NotoSansSyriacEastern[wght].ttf",
+    "notosanssyriacwestern/NotoSansSyriacWestern[wght].ttf",
+    "notosansnko/NotoSansNKo-Regular.ttf", "notosanscherokee/NotoSansCherokee[wght].ttf",
+    "notosanscanadianaboriginal/NotoSansCanadianAboriginal[wght].ttf",
+    "notosansolchiki/NotoSansOlChiki[wght].ttf", "notosansmeeteimayek/NotoSansMeeteiMayek[wght].ttf",
+    "notosanstifinagh/NotoSansTifinagh-Regular.ttf",
+    # Latin with the IPA letters of African orthographies (ɛ ɔ ŋ ɖ ɣ ʋ ɓ ɗ ƴ) and pinyin tone marks
+    "notosans/NotoSans[wdth,wght].ttf", "notoserif/NotoSerif[wdth,wght].ttf", "andika/Andika-Regular.ttf",
+    "gentiumbookplus/GentiumBookPlus-Regular.ttf", "charissil/CharisSIL-Regular.ttf",
+    # check boxes, bullets, arrows and maths of the shared signs
+    "notosanssymbols/NotoSansSymbols[wght].ttf", "notosanssymbols2/NotoSansSymbols2-Regular.ttf",
+    "notosansmath/NotoSansMath-Regular.ttf",
 ]  # fmt: skip
 _GOOGLE_FONTS_RAW = "https://raw.githubusercontent.com/google/fonts/main/ofl/"
 
@@ -158,8 +179,21 @@ OCCURRENCE_COVERAGE = 0.995
 RARE_LETTER_SHARE = 2e-4
 # Below this many full-coverage faces, the occurrence rule is used as well.
 MIN_FONTS_PER_LANGUAGE = 3
-_SCAN_VERSION = 1
+_SCAN_VERSION = 3  # 2: shaping rules of Tibetan, Syriac, N'Ko and Meetei Mayek; 3: caps-only lowercase
 _INKLESS = {"Zs", "Zl", "Zp", "Cc", "Cf"}
+# Lowercase / capital pairs whose shapes differ in an ordinary face: a face drawing most of them alike draws the
+# script's lowercase as capitals (all-caps display and marker faces, unicase faces)
+CASE_PAIRS = {
+    "LATIN": "aA bB dD eE gG hH nN qQ rR tT",
+    "CYRILLIC": "аА бБ еЕ рР уУ дД фФ",
+    "GREEK": "αΑ βΒ εΕ ηΗ ρΡ νΝ",
+}
+# A pair is drawn alike when the lowercase glyph matches its capital (IoU of the size-normalised ink) by at least
+# CASE_SAME_IOU and clearly better than another capital (placeholder faces draw every letter the same)
+CASE_SAME_IOU = 0.7
+CASE_MARGIN = 0.2
+# Share of the pairs a face must draw alike to count as caps-only (1,197 scanned faces: caps-only 1.0, others <= 0.71)
+CASE_ALIKE_SHARE = 0.8
 
 
 def require_harfbuzz() -> None:
@@ -291,9 +325,61 @@ def _scan_one(path: Path) -> dict | None:
                 inked.append(ch)
         tags = set(face.get_table_script_tags("GSUB"))
         complex_ok = sorted(s for s, need in COMPLEX_SCRIPT_TAGS.items() if tags & need)
+        caps_only = caps_only_scripts(path, set(inked))
+        # A lowercase letter drawn as its capital is not drawn: the face is never chosen for a lowercase label of that
+        # script (its crop would show capitals under a lowercase label), only for capitals, digits and symbols
+        inked = [c for c in inked if not (c.islower() and c.upper() != c and script_of(c) in caps_only)]
         return {"chars": "".join(inked), "complex": complex_ok}
     except Exception:
         return None
+
+
+def _ink(font, ch: str, size: int = 64):
+    """Binary ink of ``ch``, cropped to its bounding box and resized to 24x24 (None if it draws nothing)."""
+    from PIL import Image, ImageDraw
+
+    img = Image.new("L", (size * 2, size * 2), 0)
+    ImageDraw.Draw(img).text((size // 2, size // 4), ch, font=font, fill=255)
+    a = np.asarray(img) > 127
+    ys, xs = np.where(a)
+    if len(xs) < 10:
+        return None
+    crop = Image.fromarray((a[ys.min() : ys.max() + 1, xs.min() : xs.max() + 1] * 255).astype(np.uint8))
+    return np.asarray(crop.resize((24, 24), Image.Resampling.BILINEAR)) > 127
+
+
+def _iou(a, b) -> float:
+    return float((a & b).sum() / max(1, (a | b).sum()))
+
+
+def caps_only_scripts(path: str | Path, chars: set[str]) -> set[str]:
+    """Scripts (of :data:`CASE_PAIRS`) whose lowercase letters the face draws as capitals.
+
+    Shapes are compared size-normalised, so small caps count as capitals too. Needs at least 4 pairs the face inks.
+    """
+    from PIL import ImageFont
+
+    try:
+        font = ImageFont.truetype(str(path), 64)
+    except OSError:
+        return set()
+    out = set()
+    for script, pairs in CASE_PAIRS.items():
+        pairs_ = [p for p in pairs.split() if p[0] in chars and p[1] in chars]
+        if len(pairs_) < 4:
+            continue
+        inks = [(_ink(font, p[0]), _ink(font, p[1])) for p in pairs_]
+        inks = [(lo, ca) for lo, ca in inks if lo is not None and ca is not None]
+        if len(inks) < 4:
+            continue
+        alike = 0
+        for i, (low, cap) in enumerate(inks):
+            other = inks[(i + 1) % len(inks)][1]  # another capital of the same face
+            own = _iou(low, cap)
+            alike += own >= CASE_SAME_IOU and own - _iou(low, other) >= CASE_MARGIN
+        if alike >= CASE_ALIKE_SHARE * len(inks):
+            out.add(script)
+    return out
 
 
 def scan_fonts(paths: list[Path], cache_file: Path) -> dict[Path, dict]:
@@ -418,6 +504,46 @@ def write_font_dir(fonts: dict[Path, dict], lang_fonts: dict[str, list[Path]], f
 # -----------------------------------------------------------------------------
 # Selection at render time
 # -----------------------------------------------------------------------------
+
+
+class ReferenceShaper:
+    """Shapes a text with one face per complex script that draws the dotted circle U+25CC.
+
+    HarfBuzz marks a broken cluster (a vowel sign on an independent vowel, a sign inside a conjunct) with a dotted
+    circle only if the face has one: a few faces do not, and the render check cannot see the broken cluster there.
+    A label is checked once here, with a face of its script that has it, whatever face renders the crop.
+
+    Args:
+        font_dir: directory written by :func:`write_font_dir`.
+    """
+
+    def __init__(self, font_dir: str | Path):
+        font_dir = Path(font_dir)
+        manifest = json.loads((font_dir / "fonts.json").read_text(encoding="utf-8"))
+        self.fonts: dict[str, tuple] = {}
+        for name, info in sorted(manifest["fonts"].items()):
+            for script in info["complex"]:
+                if script in self.fonts:
+                    continue
+                font = hb.Font(hb.Face(hb.Blob.from_file_path(str(font_dir / name))))
+                dotted = font.get_nominal_glyph(0x25CC)
+                if dotted:
+                    self.fonts[script] = (font, dotted)
+
+    def problem(self, text: str) -> str | None:
+        """``"dotted_circle_<SCRIPT>"`` if a cluster of ``text`` is broken, else ``None``."""
+        if "\u25cc" in text:
+            return None
+        scripts = {script_of(c) for c in text if c.isalpha() or unicodedata.category(c)[0] == "M"}
+        for script in scripts & set(self.fonts):
+            font, dotted = self.fonts[script]
+            buf = hb.Buffer()
+            buf.add_str(text)
+            buf.guess_segment_properties()
+            hb.shape(font, buf, {})
+            if any(info.codepoint == dotted for info in buf.glyph_infos):
+                return f"dotted_circle_{script}"
+        return None
 
 
 class ManifestFontSelector(FontSelector):

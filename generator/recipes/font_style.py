@@ -86,7 +86,7 @@ from .fonts import (
     scan_fonts,
     write_font_dir,
 )
-from .languages import lang_chars, primary_script, resolve_languages, script_of
+from .languages import allowed_scripts, lang_chars, letter_scripts, primary_script, resolve_languages, script_of
 from .render import Progress, Worker, atomic_write_json, make_pool, render_part
 from .text import numeric_tokens
 
@@ -202,6 +202,10 @@ LATIN_LOOKALIKES = frozenset({
     "Padauk", "lipipragatuchhi", "BPG Arial", "Almarai", "Ramabhadra", "Noto Sans Hebrew",
 })  # fmt: skip
 ALPHABETS = frozenset({"LATIN", "CYRILLIC", "GREEK"})
+# Faces listed for the letters they cover (the IPA letters of African orthographies, pinyin tone
+# marks: Noto Sans and Noto Serif cover them too), not as styles of their own. As classes, Charis SIL
+# and Gentium Book Plus took the Times words of real pages.
+COVERAGE_FONTS = frozenset({"Andika", "Charis SIL", "Gentium Book Plus"})
 # ... and every serif text face made for another script: their Latin is a generic, mostly Times-like
 # serif (Aparajita draws Times 20% smaller, too far apart in size for :func:`_borrowed`), and the
 # next one took the Times words of real pages whenever one was removed. The sans faces keep theirs
@@ -499,6 +503,14 @@ def _borrowed(
     return drop
 
 
+def shows_script(text: str, lang: str) -> bool:
+    """Whether a crop of ``lang`` shows its script: a language written in another script than the alphabets
+    (:data:`ALPHABETS`) needs one of its letters. Its digits, dates and prices alone are drawn with the face's Latin
+    glyphs (Jomolhari's are Times'), which tell nothing about the family and teach the classifier to call the
+    numbers of Times pages Jomolhari."""
+    return primary_script(lang) in ALPHABETS or bool(letter_scripts(text) & allowed_scripts(lang))
+
+
 def _held_out(word: str) -> bool:
     return zlib.crc32(word.casefold().encode("utf-8")) % VAL_EVERY == 0
 
@@ -608,7 +620,7 @@ def prepare(args) -> None:
             })  # fmt: skip
             variant["languages"].add(lang)
     families = _merge_duplicates(families)
-    families = {k: v for k, v in families.items() if not k.startswith(AMBIGUOUS_HANDS)}
+    families = {k: v for k, v in families.items() if not k.startswith(AMBIGUOUS_HANDS) and k not in COVERAGE_FONTS}
     gf = {name: _gf_metadata(name, cache / "gf_metadata.json", args.offline) for name in families}
     categories = {name: KNOWN_CATEGORIES.get(name) or _category(name, gf[name]) for name in families}
     scripts = {name: NATIVE_SCRIPTS.get(name) or gf[name].get("primary_script") for name in families}
@@ -792,7 +804,12 @@ class StyleWorker(Worker):
             text = self._text(lang, split, rng)
             if upper and text.upper() != text and set(text.upper()) - {" "} <= chars:
                 text = text.upper()
-            if text and set(text) - {" "} <= chars and self.selector.shaping.ok(text, font_path):
+            if (
+                text
+                and set(text) - {" "} <= chars
+                and shows_script(text, lang)
+                and self.selector.shaping.ok(text, font_path)
+            ):
                 break
         else:
             return None

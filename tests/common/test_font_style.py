@@ -327,6 +327,23 @@ def test_latin_lookalikes_of_document_fonts_keep_only_their_script():
     assert drop == {"Scheherazade New": {"en", "de", "ru"}, "Aparajita": {"en"}}
 
 
+def test_crops_of_other_scripts_show_their_letters():
+    from generator.recipes.font_style import shows_script
+
+    # a Tibetan or Thai crop of only digits and signs is drawn with the face's Latin glyphs
+    assert not shows_script("16%", "bo") and not shows_script("06-02-2029", "dz") and not shows_script("99", "th")
+    assert not shows_script("abc", "bo")  # a Latin word, too
+    assert shows_script("བོད་", "bo") and shows_script("ກາ", "lo") and shows_script("2024年", "ja")
+    # the alphabets keep their numbers: they are the face's own
+    assert shows_script("123", "en") and shows_script("12,5", "ru")
+
+
+def test_coverage_fonts_are_no_classes():
+    from generator.recipes.font_style import COVERAGE_FONTS
+
+    assert {"Charis SIL", "Gentium Book Plus", "Andika"} <= COVERAGE_FONTS
+
+
 def test_designs_merge_with_the_languages_of_their_faces():
     from generator.recipes.font_style import _merge_designs, _plan
 
